@@ -1,104 +1,147 @@
 // ============================================================
-// Google Apps Script — Pro Video Downloader Visit Counter
+// Google Apps Script — Pro Video Downloader
+// Bản 2 (cho app 1.9.16+): giữ nguyên bộ đếm cũ, thêm active_now + announcement
 // ============================================================
-// TRACKING TẬP TRUNG: Tất cả user gửi data lên đây
-// Mỗi user thấy TỔNG lượt sử dụng từ TẤT CẢ users
+// CẤU TRÚC SHEET "Visits" (giữ y như bản đang chạy):
+//   Cột A = Thời gian | Cột B = Device ID | Cột C = Event
+//   Dòng 1 là tiêu đề, được bỏ qua tự động.
 // ============================================================
-// HƯỚNG DẪN DEPLOY:
-// 1. Tạo Google Sheet mới (đặt tên: "Pro Video Downloader Stats")
-// 2. Extensions > Apps Script > dán code này
-// 3. Deploy > New deployment > Web app
-//    - Execute as: Me
-//    - Who has access: Anyone
-// 4. Copy URL → dán vào COUNTER_API_URL trong app.py
+// PHÁT THÔNG BÁO: mở sheet "Announcement", sửa cột Value, đổi enabled = TRUE.
+// Mọi máy đang mở app nhận trong vòng 2 phút. Không cần build lại app.
 // ============================================================
+
+const SHEET_NAME = 'Visits';
+const ANN_SHEET = 'Announcement';
+const ACTIVE_WINDOW_MIN = 5;   // ping trong 5 phút gần nhất = đang online
+
+function doGet(e) {
+  return ContentService.createTextOutput(JSON.stringify(getStats()))
+    .setMimeType(ContentService.MimeType.JSON);
+}
 
 function doPost(e) {
   try {
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var sheet = ss.getSheetByName("Visits");
+    const data = JSON.parse(e.postData.contents);
+    const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
     if (!sheet) {
-      sheet = ss.insertSheet("Visits");
-      sheet.appendRow(["Device ID", "Event", "Timestamp"]);
-      // Format header
-      sheet.getRange(1, 1, 1, 3).setFontWeight("bold");
+      return ContentService.createTextOutput(JSON.stringify({ error: "Sheet 'Visits' not found" }))
+        .setMimeType(ContentService.MimeType.JSON);
     }
-    var data = JSON.parse(e.postData.contents);
-    var deviceId = data.device_id || "unknown";
-    var event = data.event || "open";
-
-    // Ghi nhận lượt sử dụng (mỗi open/download = 1 lượt)
-    sheet.appendRow([deviceId, event, new Date()]);
-
-    // Tính tổng TOÀN CẦU (tất cả users)
-    var totalVisits = Math.max(0, sheet.getLastRow() - 1);
-    var daily = _getDailyBreakdown(sheet);
-    var uniqueDevices = _getUniqueDevices(sheet);
-
-    return _resp({
-      total_visits: totalVisits,
-      unique_devices: uniqueDevices,
-      daily: daily
-    });
+    sheet.appendRow([new Date(), data.device_id || 'unknown', data.event || 'open']);
+    return ContentService.createTextOutput(JSON.stringify(getStats(sheet)))
+      .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
-    return _resp({ error: err.toString(), total_visits: 0 });
+    return ContentService.createTextOutput(JSON.stringify({ error: err.toString() }))
+      .setMimeType(ContentService.MimeType.JSON);
   }
 }
 
-function doGet(e) {
+function getStats(sheetObj) {
+  const sheet = sheetObj || SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+  if (!sheet) return { total_visits: 0, daily: [], active_now: 0 };
+
+  const data = sheet.getDataRange().getValues();
+  const rows = data.length > 1 && isNaN(new Date(data[0][0]).getTime()) ? data.slice(1) : data;
+
+  const dailyMap = {};
+  const activeDevices = {};
+  const cutoff = Date.now() - ACTIVE_WINDOW_MIN * 60 * 1000;
+
+  rows.forEach(row => {
+    const dateObj = new Date(row[0]);
+    if (!isNaN(dateObj.getTime())) {
+      const dateStr = Utilities.formatDate(dateObj, Session.getScriptTimeZone(), "dd/MM");
+      dailyMap[dateStr] = (dailyMap[dateStr] || 0) + 1;
+      if (dateObj.getTime() >= cutoff && row[1]) activeDevices[row[1]] = true;
+    }
+  });
+
+  const out = {
+    total_visits: rows.length,
+    daily: Object.keys(dailyMap).map(date => ({ date: date, count: dailyMap[date] })).slice(-30),
+    active_now: Object.keys(activeDevices).length
+  };
+
+  const ann = getAnnouncement();
+  if (ann) out.announcement = ann;
+  return out;
+}
+
+// ------------------------------------------------------------
+// Đọc thông báo từ sheet "Announcement" (2 cột: Key | Value)
+// Hỏng ở đây thì trả null, tuyệt đối không được làm chết bộ đếm.
+// ------------------------------------------------------------
+function getAnnouncement() {
   try {
-    var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Visits");
-    if (!sheet) return _resp({ total_visits: 0, unique_devices: 0, daily: [] });
+    const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(ANN_SHEET);
+    if (!sh) return null;
 
-    var total = Math.max(0, sheet.getLastRow() - 1);
-    var daily = _getDailyBreakdown(sheet);
-    var uniqueDevices = _getUniqueDevices(sheet);
-
-    return _resp({
-      total_visits: total,
-      unique_devices: uniqueDevices,
-      daily: daily
-    });
-  } catch (err) {
-    return _resp({ error: err.toString(), total_visits: 0 });
-  }
-}
-
-// 30 ngày gần nhất — tất cả users gộp lại
-function _getDailyBreakdown(sheet) {
-  var values = sheet.getDataRange().getValues();
-  var now = new Date();
-  var days = [];
-  for (var d = 29; d >= 0; d--) {
-    var date = new Date(now);
-    date.setDate(date.getDate() - d);
-    var key = Utilities.formatDate(date, Session.getScriptTimeZone(), "dd/MM");
-    var dateStr = Utilities.formatDate(date, Session.getScriptTimeZone(), "yyyy-MM-dd");
-    var count = 0;
-    for (var i = 1; i < values.length; i++) {
-      var ts = values[i][2];
-      if (ts instanceof Date) {
-        var tsStr = Utilities.formatDate(ts, Session.getScriptTimeZone(), "yyyy-MM-dd");
-        if (tsStr === dateStr) count++;
-      }
+    const rows = sh.getDataRange().getValues();
+    const cfg = {};
+    for (let i = 1; i < rows.length; i++) {
+      const k = String(rows[i][0] || '').trim();
+      if (k) cfg[k] = rows[i][1];
     }
-    days.push({ date: key, count: count });
+
+    if (String(cfg.enabled).toUpperCase() !== 'TRUE') return null;
+    if (!cfg.id) return null;
+    if (!cfg.title && !cfg.message) return null;
+
+    const tz = Session.getScriptTimeZone();
+    let until = '';
+    if (cfg.until) {
+      until = (cfg.until instanceof Date)
+        ? Utilities.formatDate(cfg.until, tz, 'yyyy-MM-dd')
+        : String(cfg.until).trim();
+      const today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+      if (until && today > until) return null;
+    }
+
+    return {
+      id: String(cfg.id),
+      kind: String(cfg.kind || 'info').toLowerCase(),
+      title: String(cfg.title || ''),
+      message: String(cfg.message || ''),
+      cta_text: String(cfg.cta_text || ''),
+      cta_url: String(cfg.cta_url || ''),
+      cta2_text: String(cfg.cta2_text || ''),
+      cta2_url: String(cfg.cta2_url || ''),
+      until: until,
+      time: Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd HH:mm')
+    };
+  } catch (err) {
+    return null;
   }
-  return days;
 }
 
-// Đếm số thiết bị unique (= số người dùng khác nhau)
-function _getUniqueDevices(sheet) {
-  var values = sheet.getDataRange().getValues();
-  var devices = {};
-  for (var i = 1; i < values.length; i++) {
-    var did = values[i][0];
-    if (did) devices[did] = true;
-  }
-  return Object.keys(devices).length;
-}
+// ============================================================
+// CHẠY MỘT LẦN: tạo sheet "Announcement" với mẫu điền sẵn.
+// Chọn hàm này ở dropdown rồi bấm Run.
+// ============================================================
+function setupAnnouncementSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(ANN_SHEET);
+  if (!sh) sh = ss.insertSheet(ANN_SHEET);
+  sh.clear();
 
-function _resp(obj) {
-  return ContentService.createTextOutput(JSON.stringify(obj))
-    .setMimeType(ContentService.MimeType.JSON);
+  const rows = [
+    ['Key', 'Value', 'Ghi chú'],
+    ['enabled', 'FALSE', 'TRUE = phát tin. FALSE = tắt hẳn.'],
+    ['id', '2026-08-22-v1918', 'Đổi id = tin mới. Giữ nguyên = không hiện lại.'],
+    ['kind', 'success', 'critical = băng đỏ | success = băng + toast | warning | info = chỉ vào chuông'],
+    ['title', 'Bản 1.9.18 đã ra mắt', 'Dòng chữ chính'],
+    ['message', 'Sửa lỗi tải TikTok/Douyin, thêm 12 nền tảng.', 'Dòng phụ trong toast'],
+    ['cta_text', 'Website', 'Chữ nút 1. Bỏ trống = không có nút.'],
+    ['cta_url', 'https://ducpt.com/autopin', 'Link nút 1'],
+    ['cta2_text', 'Hỗ trợ', 'Chữ nút 2'],
+    ['cta2_url', 'https://ducpt.com/contact', 'Link nút 2'],
+    ['until', '2026-09-30', 'yyyy-MM-dd. Qua ngày này tin tự tắt.']
+  ];
+  sh.getRange(1, 1, rows.length, 3).setValues(rows);
+  sh.getRange(1, 1, 1, 3).setFontWeight('bold');
+  sh.setColumnWidth(1, 110);
+  sh.setColumnWidth(2, 340);
+  sh.setColumnWidth(3, 440);
+  sh.setFrozenRows(1);
+  Logger.log('Xong. Sheet "Announcement" da tao. Sua cot Value roi doi enabled = TRUE de phat tin.');
 }

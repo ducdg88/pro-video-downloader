@@ -1,19 +1,14 @@
 ﻿import os, re, json, threading, time, tkinter as tk, urllib.request, urllib.parse, webbrowser, shutil, uuid, hashlib, sys, tempfile, subprocess
 from tkinter import filedialog
 import customtkinter as ctk
-import yt_dlp
 from PIL import Image
+import downloader_core as dc
 
-HAS_FFMPEG = shutil.which('ffmpeg') is not None
-APP_DIR = os.path.dirname(sys.executable if getattr(sys, 'frozen', False) else os.path.abspath(__file__))
+yt_dlp, YTDLP_SOURCE = dc.bootstrap_live_ytdlp()
 
-def resource_path(relative_path):
-    """ Get absolute path to resource, works for dev and for PyInstaller """
-    try:
-        base_path = sys._MEIPASS
-    except Exception:
-        base_path = os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(base_path, relative_path)
+HAS_FFMPEG = dc.has_ffmpeg()
+APP_DIR = dc.APP_DIR
+resource_path = dc.resource_path
 
 DOWNLOAD_PATH = os.path.join(os.path.expanduser('~'), 'Downloads', 'VideoDownloader')
 # --- App Data Path (Hidden) ---
@@ -38,8 +33,28 @@ USAGE_TOTAL_FLOOR = 228
 # ============================================================
 COUNTER_API_URL = "https://script.google.com/macros/s/AKfycbxIq7IRGgdarnzgl-EB8Hf5dZ36L4OKhJo6XoXwRlTexzPiIxo_IBuYYbTIhURQpFsILA/exec"
 
-APP_VERSION = "1.9.14"
+APP_VERSION = "1.9.21"
 GITHUB_REPO = "Ducpt88/pro-video-downloader"
+
+# ============================================================
+# SKIN "NEON TURBO" (1.9.16) - bang mau dung chung toan app
+# ============================================================
+SK_WIN     = "#12121f"   # nen cua so
+SK_PANEL   = "#171728"   # header, chart, khoi noi
+SK_CARD    = "#1c1c30"   # o nhap, the noi tren panel
+SK_BORDER  = "#2a3050"
+SK_ACCENT  = "#00c39a"   # mint chinh
+SK_ACC_HOV = "#00a888"
+SK_ACC_INK = "#032a22"   # chu tren nen mint
+SK_GOLD    = "#f0c070"
+SK_TXT     = "#e6e8f2"
+SK_DIM     = "#7b83a0"
+SK_FAINT   = "#565e7d"
+SK_SLATE   = "#252a44"   # nut phu, dropdown
+
+# Kenh moi nguoi dung vao nhan thong bao
+INVITE_TELEGRAM = "https://ducpt.com"
+INVITE_FACEBOOK = "https://ducpt.com"
 
 def load_visits():
     """Load visit records from local file."""
@@ -100,6 +115,35 @@ def record_visit(event_type='open'):
             save_visits(visits)
 
     return visits, api_result
+
+def record_visits_batch(event_type='download', count=1):
+    """Ghi 'count' luot trong MOT lan load+save roi dong bo 1 luot.
+    Tranh O(n^2) doc/ghi file khi tai hang loat 50-100 video."""
+    if count <= 0:
+        return
+    visits = load_visits()
+    now = time.strftime('%Y-%m-%d %H:%M:%S')
+    for _ in range(count):
+        visits.append({'event': event_type, 'time': now, 'synced': False})
+    save_visits(visits)
+    if not COUNTER_API_URL:
+        return
+    device_id = get_device_id()
+    changed = 0
+    for v in [x for x in visits if not x.get('synced')]:
+        try:
+            payload = json.dumps({'device_id': device_id, 'event': v.get('event', 'open')}).encode('utf-8')
+            req = urllib.request.Request(
+                COUNTER_API_URL, data=payload,
+                headers={'Content-Type': 'application/json', 'User-Agent': 'ProVideoDownloader'})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                resp.read()
+            v['synced'] = True
+            changed += 1
+        except Exception:
+            break
+    if changed:
+        save_visits(visits)
 
 def fetch_global_stats():
     """GET tổng lượt sử dụng từ Google Sheet (tất cả users)."""
@@ -223,6 +267,82 @@ def remember_usage_total(total):
     except:
         pass
 
+def normalize_announcement(stats):
+    """Boc khoi announcement tu API. Tra None neu khong co / het han / sai dinh dang."""
+    try:
+        if not isinstance(stats, dict):
+            return None
+        ann = stats.get('announcement')
+        if not isinstance(ann, dict):
+            return None
+        if not ann.get('id') or not (ann.get('title') or ann.get('message')):
+            return None
+        until = str(ann.get('until') or '').strip()
+        if until:
+            if time.strftime('%Y-%m-%d') > until:
+                return None
+        return {
+            'id': str(ann.get('id')),
+            'kind': str(ann.get('kind') or 'info').lower(),
+            'title': str(ann.get('title') or ''),
+            'message': str(ann.get('message') or ''),
+            'cta_text': str(ann.get('cta_text') or ''),
+            'cta_url': str(ann.get('cta_url') or ''),
+            'cta2_text': str(ann.get('cta2_text') or ''),
+            'cta2_url': str(ann.get('cta2_url') or ''),
+            'time': str(ann.get('time') or time.strftime('%Y-%m-%d %H:%M')),
+        }
+    except Exception:
+        return None
+
+def get_active_now(stats):
+    """So may dang mo app trong 5 phut gan nhat, theo API. None neu API chua tra."""
+    try:
+        v = stats.get('active_now')
+        if v is None:
+            return None
+        v = int(v)
+        return v if v >= 0 else None
+    except Exception:
+        return None
+
+def get_seen_announcement():
+    try:
+        return str(load_config().get('last_seen_announcement') or '')
+    except Exception:
+        return ''
+
+def remember_announcement(ann_id):
+    try:
+        save_config({'last_seen_announcement': str(ann_id or '')})
+    except Exception:
+        pass
+
+def load_notif_history():
+    try:
+        h = load_config().get('notif_history')
+        return h if isinstance(h, list) else []
+    except Exception:
+        return []
+
+def push_notif_history(ann):
+    """Luu tin vao bang chuong, moi id chi mot lan, giu 20 tin gan nhat."""
+    try:
+        hist = load_notif_history()
+        if any(x.get('id') == ann.get('id') for x in hist):
+            return hist
+        hist.insert(0, {
+            'id': ann.get('id'),
+            'title': ann.get('title'),
+            'message': ann.get('message'),
+            'time': ann.get('time'),
+        })
+        hist = hist[:20]
+        save_config({'notif_history': hist})
+        return hist
+    except Exception:
+        return load_notif_history()
+
 def normalize_global_stats(stats):
     """Return trusted global counter data from the central API, or None."""
     try:
@@ -259,7 +379,7 @@ def normalize_global_stats(stats):
     except:
         return None
 
-PLATFORMS = "YouTube • TikTok • Douyin • Facebook • Instagram • Twitter/X • Reddit • Vimeo • Dailymotion • Bilibili • Twitch • SoundCloud • 1000+ sites"
+PLATFORMS = "YouTube • TikTok • Douyin • Facebook • Instagram • Threads • Twitter/X • Reddit • Pinterest • Bilibili • Weibo • Xiaohongshu • Kuaishou • Vimeo • Twitch • SoundCloud • 1000+ sites"
 
 def load_history():
     try:
@@ -273,27 +393,29 @@ def save_history(data):
         with open(HISTORY_FILE, "w", encoding="utf-8") as f: json.dump(data[-500:], f, ensure_ascii=False, indent=2)
     except: pass
 
-# Format khi có ffmpeg: tải riêng video+audio rồi merge → chất lượng cao nhất
+# Format khi co ffmpeg: tai rieng video+audio roi merge -> chat luong cao nhat
 _FMT_FFMPEG = {
     "Tốt Nhất (Best)": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best",
-    "4K (2160p)":       "bestvideo[height<=2160][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=2160]+bestaudio/best",
-    "2K (1440p)":       "bestvideo[height<=1440][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1440]+bestaudio/best",
-    "1080p":            "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best",
-    "720p":             "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best",
-    "480p":             "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best",
+    "4K (2160p)":       "bestvideo[height<=2160][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=2160]+bestaudio/best[height<=2160]/best",
+    "2K (1440p)":       "bestvideo[height<=1440][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1440]+bestaudio/best[height<=1440]/best",
+    "1080p":            "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+    "720p":             "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best",
+    "480p":             "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480]+bestaudio/best[height<=480]/best",
     "Chỉ Lấy Nhạc (MP3)": "bestaudio/best",
 }
-# Format khi KHÔNG có ffmpeg: chỉ dùng file đã pre-merged (mp4 gộp sẵn)
+# Format khi KHONG co ffmpeg: chi dung file da pre-merged, co fallback /best de khong bao loi format
 _FMT_NOFFMPEG = {
     "Tốt Nhất (Best)": "best[ext=mp4]/best[ext=webm]/best",
-    "4K (2160p)":       "best[height<=2160][ext=mp4]/best[height<=2160]",
-    "2K (1440p)":       "best[height<=1440][ext=mp4]/best[height<=1440]",
-    "1080p":            "best[height<=1080][ext=mp4]/best[height<=1080]",
-    "720p":             "best[height<=720][ext=mp4]/best[height<=720]",
-    "480p":             "best[height<=480][ext=mp4]/best[height<=480]",
+    "4K (2160p)":       "best[height<=2160][ext=mp4]/best[height<=2160]/best[ext=mp4]/best",
+    "2K (1440p)":       "best[height<=1440][ext=mp4]/best[height<=1440]/best[ext=mp4]/best",
+    "1080p":            "best[height<=1080][ext=mp4]/best[height<=1080]/best[ext=mp4]/best",
+    "720p":             "best[height<=720][ext=mp4]/best[height<=720]/best[ext=mp4]/best",
+    "480p":             "best[height<=480][ext=mp4]/best[height<=480]/best[ext=mp4]/best",
     "Chỉ Lấy Nhạc (MP3)": "bestaudio/best",
 }
-FORMAT_MAP = _FMT_FFMPEG if HAS_FFMPEG else _FMT_NOFFMPEG
+def get_format_map():
+    return _FMT_FFMPEG if dc.has_ffmpeg() else _FMT_NOFFMPEG
+FORMAT_MAP = get_format_map()
 
 def clean_filename(raw, fallback_id="x"):
     if not raw or len(raw) < 3: raw = f"video_{fallback_id}"
@@ -314,9 +436,67 @@ PLATFORM_HINTS = [
     (('reddit.com', 'redd.it', 'v.redd.it', 'redditmedia.com'), 'Reddit'),
     (('vimeo.com',), 'Vimeo'),
     (('dailymotion.com', 'dai.ly'), 'Dailymotion'),
-    (('bilibili.com',), 'Bilibili'),
+    (('bilibili.com', 'b23.tv'), 'Bilibili'),
     (('twitch.tv',), 'Twitch'),
     (('soundcloud.com',), 'SoundCloud'),
+    (('threads.net', 'threads.com'), 'Threads'),
+    (('pinterest.com', 'pin.it'), 'Pinterest'),
+    (('kuaishou.com', 'chenzhongtech.com'), 'Kuaishou'),
+    (('xiaohongshu.com', 'xhslink.com'), 'Xiaohongshu'),
+    (('weibo.com', 'weibo.cn'), 'Weibo'),
+    (('linkedin.com',), 'LinkedIn'),
+    (('tumblr.com',), 'Tumblr'),
+    (('rumble.com',), 'Rumble'),
+    (('odysee.com',), 'Odysee'),
+    (('vk.com', 'vkvideo.ru'), 'VK'),
+    (('likee.video', 'likee.com'), 'Likee'),
+    (('snapchat.com',), 'Snapchat'),
+]
+
+DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125 Safari/537.36'
+
+# Slug dùng cho tên file cookie riêng từng nền tảng: <slug>_cookies.txt
+PLATFORM_SLUGS = {
+    'YouTube': 'youtube', 'TikTok': 'tiktok', 'Douyin': 'douyin', 'Facebook': 'facebook',
+    'Instagram': 'instagram', 'Twitter/X': 'twitter', 'Reddit': 'reddit', 'Vimeo': 'vimeo',
+    'Dailymotion': 'dailymotion', 'Bilibili': 'bilibili', 'Twitch': 'twitch',
+    'SoundCloud': 'soundcloud', 'Threads': 'threads', 'Pinterest': 'pinterest',
+    'Kuaishou': 'kuaishou', 'Xiaohongshu': 'xiaohongshu', 'Weibo': 'weibo',
+    'LinkedIn': 'linkedin', 'Tumblr': 'tumblr', 'Rumble': 'rumble', 'Odysee': 'odysee',
+    'VK': 'vk', 'Likee': 'likee', 'Snapchat': 'snapchat',
+}
+
+# Referer/Origin bắt buộc cho các nền tảng chặn hotlink
+PLATFORM_REFERERS = {
+    'Douyin': 'https://www.douyin.com/',
+    'TikTok': 'https://www.tiktok.com/',
+    'Instagram': 'https://www.instagram.com/',
+    'Facebook': 'https://www.facebook.com/',
+    'Twitter/X': 'https://x.com/',
+    'Threads': 'https://www.threads.net/',
+    'Bilibili': 'https://www.bilibili.com/',
+    'Weibo': 'https://weibo.com/',
+    'Xiaohongshu': 'https://www.xiaohongshu.com/',
+    'Kuaishou': 'https://www.kuaishou.com/',
+    'Pinterest': 'https://www.pinterest.com/',
+}
+
+# Nền tảng có thể cần cookie đăng nhập / cookie khách
+COOKIE_PLATFORMS = {
+    'Douyin', 'TikTok', 'Instagram', 'Facebook', 'Twitter/X', 'Reddit', 'Bilibili',
+    'Threads', 'Weibo', 'Xiaohongshu', 'Kuaishou', 'Pinterest', 'LinkedIn', 'YouTube',
+    'Vimeo', 'Dailymotion',
+}
+
+CN_PLATFORMS = {'Douyin', 'Bilibili', 'Weibo', 'Xiaohongshu', 'Kuaishou'}
+
+# Nhận diện nền tảng từ nội dung file cookie người dùng import
+COOKIE_DOMAIN_HINTS = [
+    ('douyin', 'douyin'), ('tiktok', 'tiktok'), ('instagram', 'instagram'),
+    ('facebook', 'facebook'), ('twitter', 'twitter'), ('x.com', 'twitter'),
+    ('reddit', 'reddit'), ('bilibili', 'bilibili'), ('youtube', 'youtube'),
+    ('threads', 'threads'), ('weibo', 'weibo'), ('xiaohongshu', 'xiaohongshu'),
+    ('kuaishou', 'kuaishou'), ('pinterest', 'pinterest'),
 ]
 
 PREFERRED_DOUYIN_COOKIE_SPECS = [
@@ -377,21 +557,24 @@ def is_douyin_url(url):
 def is_instagram_url(url):
     return detect_platform(url) == 'Instagram'
 
+def platform_headers(platform):
+    """Header chuẩn cho từng nền tảng (Referer/Origin/Accept-Language)."""
+    headers = {'User-Agent': DEFAULT_UA}
+    referer = PLATFORM_REFERERS.get(platform)
+    if referer:
+        headers['Referer'] = referer
+        headers['Origin'] = referer.rstrip('/')
+    if platform in CN_PLATFORMS:
+        headers['Accept-Language'] = 'zh-CN,zh;q=0.9,en;q=0.8,vi;q=0.7'
+    else:
+        headers['Accept-Language'] = 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7'
+    return headers
+
 def douyin_headers():
-    return {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125 Safari/537.36',
-        'Referer': 'https://www.douyin.com/',
-        'Origin': 'https://www.douyin.com',
-        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8,vi;q=0.7',
-    }
+    return platform_headers('Douyin')
 
 def instagram_headers():
-    return {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125 Safari/537.36',
-        'Referer': 'https://www.instagram.com/',
-        'Origin': 'https://www.instagram.com',
-        'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
-    }
+    return platform_headers('Instagram')
 
 def instagram_shortcode(url):
     match = re.search(r'instagram\.com/(?:p|tv|reel|reels)/([A-Za-z0-9_-]+)', url or '', re.I)
@@ -448,34 +631,55 @@ def find_media_url_in_json(value, key_hint=''):
             return value
     return None
 
-def instagram_external_resolver_info(url):
+def local_cobalt_alive():
+    """Cobalt nội bộ đang chạy sẵn hay không (không tự cài đặt)."""
+    try:
+        urllib.request.urlopen('http://127.0.0.1:9000/', timeout=1).close()
+        return True
+    except:
+        return False
+
+def resolver_providers(platform=None):
+    """Danh sách resolver ngoài (cobalt / API tự dựng) dùng chung cho mọi nền tảng."""
     cfg = load_config()
     providers = []
+    is_ig = platform == 'Instagram'
 
     cobalt_url = (
-        os.environ.get('INSTAGRAM_COBALT_API_URL')
+        (os.environ.get('INSTAGRAM_COBALT_API_URL') if is_ig else None)
         or os.environ.get('COBALT_API_URL')
-        or cfg.get('instagram_cobalt_api_url')
+        or (cfg.get('instagram_cobalt_api_url') if is_ig else None)
         or cfg.get('cobalt_api_url')
     )
     if cobalt_url:
         providers.append({
             'kind': 'cobalt',
             'url': cobalt_url,
-            'auth': os.environ.get('INSTAGRAM_COBALT_AUTH') or os.environ.get('COBALT_API_AUTH') or cfg.get('instagram_cobalt_auth') or cfg.get('cobalt_api_auth'),
+            'auth': (os.environ.get('INSTAGRAM_COBALT_AUTH') if is_ig else None) or os.environ.get('COBALT_API_AUTH') or (cfg.get('instagram_cobalt_auth') if is_ig else None) or cfg.get('cobalt_api_auth'),
         })
-    elif ensure_local_cobalt_running():
+    elif is_ig and ensure_local_cobalt_running():
+        providers.append({'kind': 'cobalt', 'url': 'http://127.0.0.1:9000/', 'auth': None})
+    elif local_cobalt_alive():
         providers.append({'kind': 'cobalt', 'url': 'http://127.0.0.1:9000/', 'auth': None})
 
-    generic_url = os.environ.get('INSTAGRAM_RESOLVER_URL') or cfg.get('instagram_resolver_url')
+    generic_url = (
+        (os.environ.get('INSTAGRAM_RESOLVER_URL') if is_ig else None)
+        or os.environ.get('RESOLVER_URL')
+        or (cfg.get('instagram_resolver_url') if is_ig else None)
+        or cfg.get('resolver_url')
+    )
     if generic_url:
         providers.append({
             'kind': 'generic',
             'url': generic_url,
-            'auth': os.environ.get('INSTAGRAM_RESOLVER_AUTH') or cfg.get('instagram_resolver_auth'),
+            'auth': (os.environ.get('INSTAGRAM_RESOLVER_AUTH') if is_ig else None) or os.environ.get('RESOLVER_AUTH') or (cfg.get('instagram_resolver_auth') if is_ig else None) or cfg.get('resolver_auth'),
         })
+    return providers
 
-    for provider in providers:
+def external_resolver_info(url, platform=None):
+    """Hỏi resolver ngoài để lấy link media trực tiếp cho bất kỳ nền tảng nào."""
+    platform = platform or detect_platform(url)
+    for provider in resolver_providers(platform):
         try:
             if provider['kind'] == 'cobalt' and '127.0.0.1:9000' in provider.get('url', ''):
                 ensure_local_cobalt_running()
@@ -498,17 +702,26 @@ def instagram_external_resolver_info(url):
                 data = json.loads(resp.read().decode('utf-8', errors='replace'))
             direct_url = find_media_url_in_json(data)
             if direct_url:
-                shortcode = instagram_shortcode(url) or 'instagram'
+                tag = instagram_shortcode(url) if platform == 'Instagram' else ''
+                tag = tag or re.sub(r'[^A-Za-z0-9]+', '_', (urllib.parse.urlparse(url).path or '').strip('/'))[-40:] or 'video'
+                title = f'{platform} {tag}'
                 return {
-                    'id': shortcode,
-                    'title': f'Instagram {shortcode}',
-                    'fulltitle': f'Instagram {shortcode}',
+                    'id': tag,
+                    'title': title,
+                    'fulltitle': title,
                     'uploader': provider['kind'],
                     'direct_url': direct_url,
+                    'source': provider['kind'],
                 }
         except:
             continue
     return None
+
+def instagram_external_resolver_info(url):
+    return external_resolver_info(url, 'Instagram')
+
+def resolver_configured(platform=None):
+    return bool(resolver_providers(platform))
 
 def instagram_resolver_configured():
     cfg = load_config()
@@ -522,6 +735,9 @@ def instagram_resolver_configured():
     )
 
 def ensure_local_cobalt_running():
+    """Only use local Cobalt if already running or already installed on disk (never git-clone/pnpm-install at runtime)."""
+    if local_cobalt_alive():
+        return True
     candidates = []
     env_dir = os.environ.get('COBALT_API_DIR')
     if env_dir:
@@ -530,40 +746,17 @@ def ensure_local_cobalt_running():
     if drive:
         candidates.append(os.path.join(drive + os.sep, 'cobalt', 'api'))
     candidates.append(os.path.join(DATA_DIR, 'cobalt', 'api'))
-    cobalt_api_dir = next((p for p in candidates if os.path.isdir(p)), candidates[-1])
+    cobalt_api_dir = next((p for p in candidates if os.path.isdir(p)), None)
+    if not cobalt_api_dir:
+        return False
     cobalt_root = os.path.dirname(cobalt_api_dir)
-    if not os.path.isdir(cobalt_api_dir):
-        try:
-            os.makedirs(DATA_DIR, exist_ok=True)
-            subprocess.run(
-                ['git', 'clone', '--depth', '1', 'https://github.com/imputnet/cobalt.git', cobalt_root],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=120,
-                check=True,
-                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-            )
-            subprocess.run(
-                ['cmd', '/c', 'corepack pnpm install'],
-                cwd=cobalt_root,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=240,
-                check=False,
-                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-            )
-        except:
-            return False
+    if not os.path.isdir(os.path.join(cobalt_api_dir, 'node_modules')) and not os.path.isdir(os.path.join(cobalt_root, 'node_modules')):
+        return False
     try:
         env_path = os.path.join(cobalt_api_dir, '.env')
         if not os.path.exists(env_path):
             with open(env_path, 'w', encoding='utf-8') as f:
                 f.write('API_URL=http://127.0.0.1:9000/\nAPI_PORT=9000\nAPI_LISTEN_ADDRESS=127.0.0.1\n')
-    except:
-        pass
-    try:
-        urllib.request.urlopen('http://127.0.0.1:9000/', timeout=1).close()
-        return True
     except:
         pass
     try:
@@ -574,13 +767,10 @@ def ensure_local_cobalt_running():
             stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
         )
-        for _ in range(20):
+        for _ in range(12):
             time.sleep(0.5)
-            try:
-                urllib.request.urlopen('http://127.0.0.1:9000/', timeout=1).close()
+            if local_cobalt_alive():
                 return True
-            except:
-                pass
     except:
         pass
     return False
@@ -743,9 +933,10 @@ def douyin_cookie_specs():
     for spec in PREFERRED_DOUYIN_COOKIE_SPECS:
         add(spec)
     for browser in ('chrome', 'edge'):
-        for profile in browser_profile_dirs(browser)[:20]:
+        for profile in browser_profile_dirs(browser)[:8]:
             add((browser, profile))
-    return specs
+    add(('firefox',))
+    return order_specs_by_availability(specs)
 
 def instagram_cookie_specs():
     specs = []
@@ -759,44 +950,249 @@ def instagram_cookie_specs():
             add((browser, profile))
     for spec in PREFERRED_INSTAGRAM_COOKIE_SPECS:
         add(spec)
-    return specs
+    return order_specs_by_availability(specs)
 
-def instagram_cookie_files():
-    candidates = [
-        INSTAGRAM_COOKIE_FILE,
-        os.path.join(APP_DIR, 'instagram_cookies.txt'),
-        os.path.join(APP_DIR, 'cookies.txt'),
-        os.path.join(os.path.expanduser('~'), 'Downloads', 'instagram_cookies.txt'),
-        os.path.join(os.path.expanduser('~'), 'Downloads', 'cookies.txt'),
-        os.path.join(os.path.expanduser('~'), 'Pictures', 'instagram_cookies.txt'),
-        os.path.join(os.path.expanduser('~'), 'Pictures', 'cookies.txt'),
+def cookie_search_dirs():
+    home = os.path.expanduser('~')
+    return [
+        DATA_DIR,
+        APP_DIR,
+        os.path.join(home, 'Downloads'),
+        os.path.join(home, 'Pictures'),
+        os.path.join(home, 'Desktop'),
     ]
+
+def platform_cookie_files(platform):
+    """Tìm file cookie thủ công cho nền tảng: <slug>_cookies.txt, cookies_<slug>.txt, cookies.txt."""
+    slug = PLATFORM_SLUGS.get(platform, '')
+    names = []
+    if slug:
+        names += [f'{slug}_cookies.txt', f'cookies_{slug}.txt']
+    names.append('cookies.txt')
     files = []
     seen = set()
-    for path in candidates:
-        if path in seen:
-            continue
-        seen.add(path)
-        try:
-            if os.path.isfile(path) and os.path.getsize(path) > 0:
-                files.append(path)
-        except:
-            pass
+    for folder in cookie_search_dirs():
+        for name in names:
+            path = os.path.join(folder, name)
+            key = os.path.normcase(path)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                if os.path.isfile(path) and os.path.getsize(path) > 0:
+                    files.append(path)
+            except:
+                pass
     return files
 
+def instagram_cookie_files():
+    return platform_cookie_files('Instagram')
+
+def detect_cookie_slug(path):
+    """Đoán nền tảng của một file cookies.txt dựa trên domain xuất hiện nhiều nhất."""
+    try:
+        with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+            text = f.read(300000).lower()
+    except:
+        return ''
+    best, best_count = '', 0
+    for needle, slug in COOKIE_DOMAIN_HINTS:
+        count = text.count(needle)
+        if count > best_count:
+            best, best_count = slug, count
+    return best
+
+_TIKWM_LOCK = threading.Lock()
+_TIKWM_LAST = [0.0]
+
+def tikwm_info(url):
+    """Nguồn phụ cho TikTok: tikwm trả link HD không logo, không cần cookie."""
+    for api in ('https://www.tikwm.com/api/', 'https://tikwm.com/api/'):
+        try:
+            with _TIKWM_LOCK:
+                wait = 1.3 - (time.time() - _TIKWM_LAST[0])
+                if wait > 0:
+                    time.sleep(wait)
+                _TIKWM_LAST[0] = time.time()
+            body = urllib.parse.urlencode({'url': url, 'hd': '1'}).encode('utf-8')
+            req = urllib.request.Request(api, data=body, headers={
+                'User-Agent': DEFAULT_UA,
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'Accept': 'application/json',
+            })
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                payload = json.loads(resp.read().decode('utf-8', errors='replace'))
+            if payload.get('code') != 0:
+                continue
+            data = payload.get('data') or {}
+            direct_url = data.get('hdplay') or data.get('play') or data.get('wmplay')
+            if not direct_url:
+                continue
+            if direct_url.startswith('/'):
+                direct_url = 'https://www.tikwm.com' + direct_url
+            vid = str(data.get('id') or '')
+            title = (data.get('title') or '').splitlines()[0][:120] or f'tiktok_{vid}'
+            author = data.get('author') or {}
+            return {
+                'id': vid,
+                'title': title,
+                'fulltitle': title,
+                'uploader': (author.get('unique_id') if isinstance(author, dict) else '') or 'tikwm',
+                'direct_url': direct_url,
+                'source': 'tikwm',
+            }
+        except:
+            continue
+    return None
+
+def fallback_resolve(url, platform=None):
+    """Thử lần lượt các nguồn phụ khi yt-dlp bó tay."""
+    platform = platform or detect_platform(url)
+    if platform == 'Instagram':
+        info = instagram_public_info(url)
+        if info and info.get('direct_url'):
+            info.setdefault('source', 'instagram-public')
+            return info
+    if platform in ('TikTok', 'Douyin'):
+        info = tikwm_info(url)
+        if info and info.get('direct_url'):
+            return info
+    info = external_resolver_info(url, platform)
+    if info and info.get('direct_url'):
+        return info
+    return None
+
+def fallback_download(url, path_template, platform=None):
+    """Tải trực tiếp từ nguồn phụ. Trả về (info, path) hoặc (None, None)."""
+    platform = platform or detect_platform(url)
+    info = fallback_resolve(url, platform)
+    direct_url = (info or {}).get('direct_url')
+    if not direct_url:
+        return None, None
+    path = path_template.replace('%(ext)s', 'mp4')
+    download_binary(direct_url, path, referer=PLATFORM_REFERERS.get(platform))
+    return info, path
+
+def platform_error_hint(platform, last_err):
+    """Thông báo lỗi tiếng Việt kèm hướng xử lý cho từng nền tảng."""
+    low = (last_err or '').lower()
+    if platform == 'Douyin':
+        if 'unsupported url' in low or '404' in low:
+            return "Link Douyin rút gọn đã hết hạn hoặc bị chuyển về trang chủ. Hãy copy lại link mới từ Douyin."
+        return ("Douyin bắt buộc cookie còn hạn. Bấm nút COOKIE → Chọn file để nạp douyin_cookies.txt "
+                "(xuất bằng tiện ích Get cookies.txt trên trình duyệt đang đăng nhập Douyin), hoặc đóng hết Chrome rồi thử lại.")
+    if platform == 'TikTok':
+        if 'private' in low or 'login' in low:
+            return "Video TikTok riêng tư hoặc yêu cầu đăng nhập. Bấm COOKIE → Chọn file để nạp tiktok_cookies.txt."
+        return ("Không lấy được video TikTok qua cả yt-dlp lẫn nguồn phụ tikwm. "
+                "Kiểm tra lại link hoặc thử lại sau vài phút.")
+    if platform == 'Instagram':
+        if 'empty media response' in low or 'login' in low or 'cookie' in low or 'dpapi' in low:
+            return f"Instagram đã thử chế độ public/resolver nhưng chưa lấy được video. {instagram_missing_reason()}"
+        return last_err or f"Instagram không trả về thông tin video. {instagram_missing_reason()}"
+    if platform == 'Facebook':
+        return ("Facebook chặn video này (riêng tư / cần đăng nhập). Bấm COOKIE → Chọn file để nạp "
+                "facebook_cookies.txt, hoặc dùng link bài viết công khai.")
+    if platform == 'Twitter/X':
+        return ("X/Twitter yêu cầu đăng nhập cho video này. Bấm COOKIE → Chọn file để nạp twitter_cookies.txt.")
+    if platform == 'YouTube' and _is_bot_challenge_error(last_err):
+        return ("YouTube chặn IP này (bot-check). App đã thử android + cookie trình duyệt nhưng chưa qua được. "
+                "Cách chắc ăn: bấm nút COOKIE → Chọn file để nạp youtube_cookies.txt (xuất bằng tiện ích 'Get cookies.txt' "
+                "trên trình duyệt đang đăng nhập YouTube). Hoặc đóng hết Chrome rồi bấm lại, hoặc đợi 5-10 phút.")
+    if platform in CN_PLATFORMS:
+        slug = PLATFORM_SLUGS.get(platform, 'site')
+        return f"{platform} cần cookie còn hạn. Bấm COOKIE → Chọn file để nạp {slug}_cookies.txt."
+    return last_err or f"Không lấy được video từ {platform}. Kiểm tra lại link hoặc thử nạp cookie."
+
+def is_youtube_url(url):
+    return detect_platform(url) == 'YouTube'
+
+def _is_bot_challenge_error(msg):
+    low = (msg or '').lower()
+    return 'sign in to confirm' in low or "you're not a bot" in low or 'not a bot' in low
+
+def youtube_cookie_specs():
+    specs = []
+    seen = set()
+    def add(spec):
+        if spec not in seen:
+            seen.add(spec)
+            specs.append(spec)
+    for browser in ('chrome', 'edge', 'firefox'):
+        for profile in browser_profile_dirs(browser)[:4]:
+            add((browser, profile))
+    add(('chrome', 'Default'))
+    add(('edge', 'Default'))
+    return order_specs_by_availability(specs)
+
+def running_browsers():
+    """Ten cac trinh duyet dang chay (cache ngan 5 giay de nguoi dung dong Chrome la thu lai duoc ngay)."""
+    return dc.running_browsers(ttl=5.0)
+
+def order_specs_by_availability(specs):
+    """Trinh duyet dang dong len truoc - file cookie cua no doc duoc ngay.
+    Trinh duyet dang mo xuong cuoi - van thu, phong khi van doc duoc.
+    Giu nguyen thu tu tuong doi trong tung nhom."""
+    try:
+        busy = running_browsers()
+        free = [sp for sp in specs if sp[0] not in busy]
+        locked = [sp for sp in specs if sp[0] in busy]
+        return free + locked
+    except Exception:
+        return specs
+
+def generic_cookie_specs(max_profiles=3):
+    specs = []
+    seen = set()
+    def add(spec):
+        if spec not in seen:
+            seen.add(spec)
+            specs.append(spec)
+    for browser in ('chrome', 'edge'):
+        for profile in browser_profile_dirs(browser)[:max_profiles]:
+            add((browser, profile))
+    add(('chrome', 'Default'))
+    add(('edge', 'Default'))
+    add(('firefox',))
+    return order_specs_by_availability(specs)
+
+def cookie_specs_for(platform):
+    if platform == 'YouTube':
+        return youtube_cookie_specs()
+    if platform == 'Douyin':
+        return douyin_cookie_specs()
+    if platform == 'Instagram':
+        return instagram_cookie_specs()
+    return generic_cookie_specs()
+
 def download_attempts_for(url, allow_browser_cookies=True):
-    attempts = [('không cookie', {})]
-    if is_douyin_url(url):
-        for spec in douyin_cookie_specs():
+    """Chuoi nguon tai thu lan luot: chat luong cao mac dinh (JS runtime) -> du phong client/API -> file cookie -> cookie trinh duyet."""
+    platform = detect_platform(url)
+    attempts = []
+    if platform == 'YouTube':
+        # Thu mac dinh truoc (co JS runtime deno/node/quickjs) de lay dung 4K/2K/1080p/MP3
+        attempts.append(('mặc định (chất lượng cao)', {}))
+        attempts.append(('youtube android_vr', {'extractor_args': {'youtube': {'player_client': ['android_vr']}}, '_yt_fallback_prog': True}))
+        attempts.append(('youtube android', {'extractor_args': {'youtube': {'player_client': ['android']}}, '_yt_fallback_prog': True}))
+    else:
+        attempts.append(('không cookie', {}))
+        if platform == 'TikTok':
+            attempts.append(('tiktok mobile api', {'extractor_args': {'tiktok': {'app_info': ['7355728856979392262']}}}))
+            attempts.append(('nguồn phụ tikwm', {'_fallback_source': 'tikwm'}))
+
+    for path in platform_cookie_files(platform):
+        extra = {'cookiefile': path}
+        if platform == 'YouTube':
+            extra['extractor_args'] = {'youtube': {'player_client': ['web']}}
+        attempts.append((f"cookie file {os.path.basename(path)}", extra))
+
+    if allow_browser_cookies and platform in COOKIE_PLATFORMS:
+        for spec in cookie_specs_for(platform):
             label = f"cookie {spec[0]}" + (f" {spec[1]}" if len(spec) > 1 else "")
-            attempts.append((label, {'cookiesfrombrowser': spec}))
-    elif is_instagram_url(url):
-        for path in instagram_cookie_files():
-            attempts.append((f"cookie file {os.path.basename(path)}", {'cookiefile': path}))
-        if allow_browser_cookies:
-            for spec in instagram_cookie_specs():
-                label = f"cookie {spec[0]}" + (f" {spec[1]}" if len(spec) > 1 else "")
-                attempts.append((label, {'cookiesfrombrowser': spec}))
+            extra = {'cookiesfrombrowser': spec}
+            if platform == 'YouTube':
+                extra['extractor_args'] = {'youtube': {'player_client': ['web']}}
+            attempts.append((label, extra))
     return attempts
 
 def entry_to_url(entry):
@@ -810,22 +1206,79 @@ def entry_to_url(entry):
         return f"https://www.youtube.com/watch?v={url}"
     return url
 
+# Link kênh / tab Shorts / playlist dán vào ô tải video lẻ: trước đây app coi cả kênh là 1 video,
+# các video ghi chồng cùng 1 file tạm nên hỏng, rồi rơi xuống thử cookie Chrome (Chrome đang mở
+# thì bị khóa) và chỉ báo "Could not copy Chrome cookie database". Bung thành từng link video trước.
+_LIST_URL_RE = re.compile(
+    r'youtube\.com/(@[^/?#]+|channel/[^/?#]+|c/[^/?#]+|user/[^/?#]+)(/(shorts|videos|streams|featured))?/?([?#].*)?$'
+    r'|youtube\.com/playlist\?'
+    r'|tiktok\.com/@[^/?#]+/?([?#].*)?$', re.I)
+
+SINGLE_LIST_LIMIT = 10
+
+def is_list_url(url):
+    return bool(_LIST_URL_RE.search(url or ''))
+
+def expand_list_url(url, limit=None):
+    platform = detect_platform(url)
+    base_extra = {'extract_flat': True, 'skip_download': True, 'socket_timeout': 30, 'noplaylist': False}
+    if limit:
+        base_extra['playlistend'] = limit
+    candidates = [{}]
+    for path in platform_cookie_files(platform):
+        candidates.append({'cookiefile': path})
+    for spec in cookie_specs_for(platform)[:3]:
+        candidates.append({'cookiesfrombrowser': spec})
+    last_err = None
+    info = None
+    for cand in candidates:
+        opts = dc.common_ytdlp_opts(platform=platform, extra={**base_extra, **cand})
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+            if info:
+                break
+        except Exception as e:
+            last_err = e
+            if cand and is_cookie_error(str(e)):
+                continue
+            if not cand and not (_is_bot_challenge_error(str(e)) or 'login' in str(e).lower()):
+                raise
+    if not info and last_err:
+        raise last_err
+    out = []
+    for e in (info or {}).get('entries') or []:
+        u = entry_to_url(e)
+        if u and u not in out:
+            out.append(u)
+    return out
+
+def is_cookie_error(msg):
+    low = (msg or '').lower()
+    return any(k in low for k in ('dpapi', 'could not copy', 'cookie database',
+                                   'failed to decrypt', 'unsupported platform'))
+
+def start_pin_bridge_thread():
+    """Mở app là có luôn cầu nối 127.0.0.1 (cổng 8765, bận thì 8766, 8767) cho tiện ích Pinterest AutoPost (Nuôi Pin).
+    Cổng đã có cầu nối thật chạy thì thôi, không báo lỗi."""
+    try:
+        import pin_bridge
+        server, _port = pin_bridge.khoi_dong_bridge(log=lambda *_a: None)
+    except Exception:
+        return None
+    if server is None:
+        return None
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
 def download_binary(url, path, referer=None):
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125 Safari/537.36',
-        'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-    }
-    if referer:
-        headers['Referer'] = referer
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=30) as resp, open(path, 'wb') as f:
-        shutil.copyfileobj(resp, f)
+    dc.download_binary(url, path, referer=referer, timeout=45)
 
 class VideoDownloaderApp(ctk.CTk):
     FONT = "Helvetica Neue"
     def __init__(self):
         super().__init__()
-        self.title("⚡ Pro Video Downloader — by Hoàng Đức")
+        self.title("⚡ Pro Video Downloader | ducpt.com")
         self.geometry("540x880")
         self.resizable(False, False)
         # Set window icon for titlebar + taskbar
@@ -851,50 +1304,93 @@ class VideoDownloaderApp(ctk.CTk):
         self._global_stats = None
         self._last_clipboard_text = ""
         self._last_clipboard_url = ""
+        self._toasts = []
+        self._notif_open = False
+        self._active_now = None
+        self._busy = False   # dang co job tai chay -> khoa moi nut tai
+        self._notif_hist = load_notif_history()
+        self.configure(fg_color=SK_WIN)
         self.setup_ui()
         self._watch_clipboard()
         # Start user counter in background (non-blocking)
         threading.Thread(target=self._register_and_fetch_count, daemon=True).start()
         # Check for updates in background
         threading.Thread(target=self._check_for_updates, daemon=True).start()
+        # Background self-healing: update yt-dlp core & bootstrap FFmpeg on clean PCs
+        dc.check_and_update_ytdlp_async(on_updated=self._on_ytdlp_updated)
+        dc.ensure_ffmpeg_async(on_ready=self._on_ffmpeg_ready)
+
+    def _on_ytdlp_updated(self, new_ver):
+        self.after(0, lambda v=new_ver: self._show_toast(
+            f"Đã cập nhật lõi tải yt-dlp {v}",
+            "Bản mới sẽ tự kích hoạt từ lần mở app tiếp theo.",
+            kind="success", ttl=7000
+        ))
+
+    def _on_ffmpeg_ready(self, _path):
+        global HAS_FFMPEG, FORMAT_MAP
+        HAS_FFMPEG = True
+        FORMAT_MAP = _FMT_FFMPEG
+        self.after(0, lambda: self._show_toast(
+            "Đã tự động cài FFmpeg",
+            "Hỗ trợ tải 1080p, 2K, 4K và MP3 chất lượng cao.",
+            kind="success", ttl=7000
+        ))
 
     def setup_ui(self):
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(2, weight=1)  # tabview expands (Row 2)
+        self.grid_rowconfigure(3, weight=1)  # tabview expands (Row 3)
+
+        # === RIBBON THONG BAO (row 0, an mac dinh) ===
+        self._build_ribbon()
 
         # === HEADER LOGO & TITLE ===
-        header_frame = ctk.CTkFrame(self, fg_color="#1a1a2e", corner_radius=0)
-        header_frame.grid(row=0, column=0, sticky="ew", padx=0, pady=0)
+        header_frame = ctk.CTkFrame(self, fg_color=SK_PANEL, corner_radius=0)
+        header_frame.grid(row=1, column=0, sticky="ew", padx=0, pady=0)
         
         # Stylized Canvas Logo (Compact)
-        self.logo_canvas = tk.Canvas(header_frame, bg="#1a1a2e", highlightthickness=0, width=40, height=40)
-        self.logo_canvas.pack(side="left", padx=(14, 8), pady=6)
-        self.logo_canvas.create_oval(2, 2, 38, 38, outline="#00b894", width=2)
-        self.logo_canvas.create_oval(6, 6, 34, 34, outline="#55efc4", width=1)
-        self.logo_canvas.create_text(20, 20, text="⚡", fill="#f1c40f", font=(self.FONT, 22, "bold"))
+        self._build_header_logo(header_frame)
         
         title_subframe = ctk.CTkFrame(header_frame, fg_color="transparent")
         title_subframe.pack(side="left", pady=6)
         
-        ctk.CTkLabel(title_subframe, text="PRO VIDEO DOWNLOADER", 
+        ctk.CTkLabel(title_subframe, text="PRO VIDEO DOWNLOADER",
                      font=ctk.CTkFont(family=self.FONT, size=16, weight="bold"),
-                     text_color="#00b894").pack(anchor="w")
-        ctk.CTkLabel(title_subframe, text="ULTIMATE TURBO v1.9.14", 
+                     text_color="#00e0b0").pack(anchor="w")
+        ctk.CTkLabel(title_subframe, text="ULTIMATE TURBO v" + APP_VERSION,
                      font=ctk.CTkFont(family=self.FONT, size=9),
-                     text_color="#55efc4").pack(anchor="w")
+                     text_color=SK_DIM).pack(anchor="w")
+
+        # --- Chuong thong bao (ben phai header) ---
+        self.bell_btn = ctk.CTkButton(
+            header_frame, text="\U0001F514", width=34, height=34, corner_radius=17,
+            fg_color=SK_PANEL, hover_color=SK_CARD, text_color=SK_GOLD,
+            font=ctk.CTkFont(family="Segoe UI Emoji", size=15),
+            command=self._toggle_notif_panel)
+        self.bell_btn.pack(side="right", padx=(2, 12))
+
+        # --- Pill trang thai may chu ---
+        self.online_pill = ctk.CTkLabel(
+            header_frame, text="\u25CF  \u0111ang k\u1ebft n\u1ed1i", corner_radius=11,
+            fg_color="#0d3b30", text_color="#6fe8c0", height=22,
+            font=ctk.CTkFont(family=self.FONT, size=10, weight="bold"))
+        self.online_pill.pack(side="right", padx=(0, 6), ipadx=9)
 
         # === MARQUEE (row 1) ===
-        self.marquee_canvas = tk.Canvas(self, bg="#1a1a2e", highlightthickness=0, height=22)
-        self.marquee_canvas.grid(row=1, column=0, sticky="ew", padx=0, pady=0)
+        self.marquee_canvas = tk.Canvas(self, bg=SK_PANEL, highlightthickness=0, height=22)
+        self.marquee_canvas.grid(row=2, column=0, sticky="ew", padx=0, pady=0)
         self._marquee_x = 540
-        self._marquee_str = "✨ Cảm ơn bạn đã sử dụng app của Đức!  ❤️  Hãy theo dõi để nhận thêm công cụ mới nha!  🚀  facebook.com/ducserving     •     "
+        self._marquee_str = "✨ Chào mừng bạn đến với Pro Video Downloader!  ❤️  Hỗ trợ tải video & tự động hoá Pinterest tại ducpt.com/autopin     •     "
         self._animate_marquee()
 
-        self.tabview = ctk.CTkTabview(self, corner_radius=20, segmented_button_fg_color="#1a1a2e", 
-                                     segmented_button_selected_color="#00b894", 
-                                     segmented_button_selected_hover_color="#00a381",
-                                     segmented_button_unselected_color="#2c3e50")
-        self.tabview.grid(row=2, column=0, padx=16, pady=(8, 8), sticky="nsew")
+        self.tabview = ctk.CTkTabview(self, corner_radius=16, fg_color=SK_PANEL,
+                                     segmented_button_fg_color=SK_PANEL,
+                                     segmented_button_selected_color="#0f8f72",
+                                     segmented_button_selected_hover_color="#0c7a61",
+                                     segmented_button_unselected_color=SK_PANEL,
+                                     segmented_button_unselected_hover_color=SK_CARD,
+                                     text_color="#dfe6f2")
+        self.tabview.grid(row=3, column=0, padx=16, pady=(8, 8), sticky="nsew")
         self.tabview.add("▶ Tải Video")
         self.tabview.add("⏬ Hàng Loạt")
         self.tabview.add("📡 Quét Kênh")
@@ -902,6 +1398,8 @@ class VideoDownloaderApp(ctk.CTk):
         self.tabview.add("🕓 Lịch Sử")
         self.tabview._segmented_button.configure(
             font=ctk.CTkFont(family=self.FONT, size=12, weight="bold"))
+        self.tabview.configure(command=self._style_tabs)
+        self.after(60, self._style_tabs)
 
         # === TAB 1: SINGLE ===
         t1 = self.tabview.tab("▶ Tải Video")
@@ -1012,17 +1510,17 @@ class VideoDownloaderApp(ctk.CTk):
         self._refresh_hist()
 
         # === USER CHART (bar chart) ===
-        chart_frame = ctk.CTkFrame(self, fg_color="#1a1a2e", corner_radius=12, height=120)
-        chart_frame.grid(row=3, column=0, padx=16, pady=(0, 4), sticky="ew")
+        chart_frame = ctk.CTkFrame(self, fg_color=SK_PANEL, corner_radius=13, height=120)
+        chart_frame.grid(row=4, column=0, padx=16, pady=(0, 4), sticky="ew")
         chart_frame.grid_propagate(False)
         chart_frame.grid_columnconfigure(0, weight=1)
         
         # Thêm Label tổng lượt sử dụng (Nổi bật)
         self.total_lbl = ctk.CTkLabel(chart_frame, text=f"📊 {get_usage_total_floor():,} Lượt sử dụng app của Đức",
-            font=ctk.CTkFont(family="Segoe UI Emoji", size=14, weight="bold"), text_color="#00b894")
+            font=ctk.CTkFont(family="Segoe UI Emoji", size=14, weight="bold"), text_color="#6fe8c0")
         self.total_lbl.pack(pady=(6, 0))
 
-        self.chart_canvas = tk.Canvas(chart_frame, bg="#1a1a2e", highlightthickness=0, height=75)
+        self.chart_canvas = tk.Canvas(chart_frame, bg=SK_PANEL, highlightthickness=0, height=75)
         self.chart_canvas.pack(fill="both", expand=True, padx=6, pady=(0, 4))
         self._chart_data = []
         self._chart_total = get_usage_total_floor()
@@ -1030,19 +1528,19 @@ class VideoDownloaderApp(ctk.CTk):
 
         # === STATUS BAR ===
         sf = ctk.CTkFrame(self, fg_color="transparent")
-        sf.grid(row=4, column=0, padx=16, pady=(0, 6), sticky="ew"); sf.grid_columnconfigure(0, weight=1)
+        sf.grid(row=5, column=0, padx=16, pady=(0, 6), sticky="ew"); sf.grid_columnconfigure(0, weight=1)
         self.pbar = ctk.CTkProgressBar(sf, width=490); self.pbar.set(0)
         self.pbar.grid(row=0, column=0, pady=(6, 2)); self.pbar.grid_remove()
         self.status = ctk.CTkLabel(sf, text="Sẵn sàng", font=ctk.CTkFont(family=self.FONT, size=13))
         self.status.grid(row=1, column=0, pady=(2, 6))
         fbf = ctk.CTkFrame(sf, fg_color="transparent"); fbf.grid(row=2, column=0, pady=(0, 4))
-        ctk.CTkButton(fbf, text="📂  MỞ THƯ MỤC", command=lambda: os.startfile(self.download_path),
+        ctk.CTkButton(fbf, text="📂  MỞ THƯ MỤC", command=self._open_download_folder,
             fg_color="#2ecc71", hover_color="#27ae60", width=150, height=38,
             font=ctk.CTkFont(family=self.FONT, size=13, weight="bold")).pack(side="left", padx=(0, 10))
         ctk.CTkButton(fbf, text="📁  ĐỔI THƯ MỤC", command=self._pick_folder,
             fg_color="#636e72", hover_color="#2d3436", width=150, height=38,
             font=ctk.CTkFont(family=self.FONT, size=13, weight="bold")).pack(side="left", padx=(0, 10))
-        ctk.CTkButton(fbf, text="IG LOGIN", command=self._import_instagram_cookie,
+        ctk.CTkButton(fbf, text="🍪 COOKIE", command=self._import_cookie_file,
             fg_color="#e17055", hover_color="#d35400", width=120, height=38,
             font=ctk.CTkFont(family=self.FONT, size=12, weight="bold")).pack(side="left")
         self.path_label = ctk.CTkLabel(sf, text=f"📍 {self.download_path}",
@@ -1051,9 +1549,340 @@ class VideoDownloaderApp(ctk.CTk):
 
         # === COFFEE FOOTER with hover QR ===
         self._build_coffee_footer()
-        self.grid_rowconfigure(3, weight=0)
-        self.grid_rowconfigure(4, weight=0)
-        self.grid_rowconfigure(5, weight=0)
+        for _r in (0, 1, 2, 4, 5, 6):
+            self.grid_rowconfigure(_r, weight=0)
+
+    def _build_header_logo(self, parent):
+        """Header dung dung icon.ico - cung mot logo voi titlebar va taskbar.
+        Neu khong doc duoc file thi ve tay nhu ban cu de khong bao gio trong."""
+        try:
+            ico = resource_path("icon.ico")
+            img = Image.open(ico)
+            try:
+                img.size = (256, 256)   # lay frame net nhat trong file .ico
+            except Exception:
+                pass
+            img = img.convert("RGBA")
+            self._logo_img = ctk.CTkImage(light_image=img, dark_image=img, size=(38, 38))
+            self.logo_lbl = ctk.CTkLabel(parent, image=self._logo_img, text="")
+            self.logo_lbl.pack(side="left", padx=(14, 8), pady=6)
+            return
+        except Exception:
+            pass
+        self.logo_canvas = tk.Canvas(parent, bg=SK_PANEL, highlightthickness=0,
+                                     width=40, height=40)
+        self.logo_canvas.pack(side="left", padx=(14, 8), pady=6)
+        self.logo_canvas.create_oval(2, 2, 38, 38, outline=SK_ACCENT, width=2)
+        self.logo_canvas.create_oval(6, 6, 34, 34, outline="#55efc4", width=1)
+        self.logo_canvas.create_text(20, 20, text="\u26a1", fill="#f1c40f",
+                                     font=(self.FONT, 22, "bold"))
+
+    def _style_tabs(self):
+        """Tab dang chon: nen mint, chu toi. Tab con lai: nen panel, chu sang.
+        Dung API noi bo cua CTkSegmentedButton nen boc try - hong thi giu mau tinh."""
+        try:
+            cur = self.tabview.get()
+            for name, btn in self.tabview._segmented_button._buttons_dict.items():
+                if name == cur:
+                    btn.configure(fg_color=SK_ACCENT, hover_color=SK_ACC_HOV,
+                                  text_color=SK_ACC_INK)
+                else:
+                    btn.configure(fg_color=SK_PANEL, hover_color=SK_CARD,
+                                  text_color="#8f97b3")
+        except Exception:
+            pass
+
+    # ===================================================================
+    # HE THONG BAO TOAN SERVER (1.9.16)
+    # Nguon: khoi "announcement" trong JSON cua COUNTER_API_URL.
+    # kind = critical -> dai bang | success/warning -> toast | info -> chi vao chuong
+    # ===================================================================
+
+    KIND_STYLE = {
+        'critical': ("#e0685c", "#2d0c08", "\u26A0"),
+        'warning':  ("#f0c070", "#2e2308", "\u26A0"),
+        'success':  (SK_ACCENT, SK_ACC_INK, "\u2726"),
+        'info':     ("#4f9dd6", "#07223a", "\u2139"),
+    }
+
+    def _kind_style(self, kind):
+        return self.KIND_STYLE.get(kind, self.KIND_STYLE['info'])
+
+    # ---------- DAI BANG (row 0) ----------
+    def _build_ribbon(self):
+        self.ribbon = ctk.CTkFrame(self, fg_color=SK_ACCENT, corner_radius=0, height=38)
+        self.ribbon.grid(row=0, column=0, sticky="ew")
+        self.ribbon.grid_propagate(False)
+        self.ribbon.grid_columnconfigure(1, weight=1)
+
+        self.ribbon_icon = ctk.CTkLabel(self.ribbon, text="\u2726", width=22,
+            font=ctk.CTkFont(family="Segoe UI Symbol", size=14, weight="bold"),
+            text_color=SK_ACC_INK)
+        self.ribbon_icon.grid(row=0, column=0, padx=(12, 4), pady=8)
+
+        self.ribbon_lbl = ctk.CTkLabel(self.ribbon, text="", anchor="w",
+            font=ctk.CTkFont(family=self.FONT, size=12, weight="bold"),
+            text_color=SK_ACC_INK)
+        self.ribbon_lbl.grid(row=0, column=1, sticky="ew", pady=8)
+
+        self.ribbon_cta = ctk.CTkButton(self.ribbon, text="", width=86, height=24,
+            corner_radius=6, fg_color=SK_ACC_INK, hover_color="#0a4034",
+            text_color="#7defc9",
+            font=ctk.CTkFont(family=self.FONT, size=11, weight="bold"),
+            command=lambda: None)
+        self.ribbon_cta.grid(row=0, column=2, padx=(6, 4), pady=8)
+        self.ribbon_cta.grid_remove()
+
+        ctk.CTkButton(self.ribbon, text="\u2715", width=24, height=24, corner_radius=6,
+            fg_color="transparent", hover_color="#00a888", text_color=SK_ACC_INK,
+            font=ctk.CTkFont(family=self.FONT, size=13, weight="bold"),
+            command=self._hide_ribbon).grid(row=0, column=3, padx=(0, 8), pady=8)
+
+        self.ribbon.grid_remove()
+        self._ribbon_job = None
+
+    def _show_ribbon(self, text, kind="success", cta_text="", cta_url="", hold_ms=0):
+        """hold_ms=0 -> dai bang o lai cho toi khi nguoi dung bam X."""
+        try:
+            bg, ink, icon = self._kind_style(kind)
+            self.ribbon.configure(fg_color=bg)
+            self.ribbon_icon.configure(text=icon, text_color=ink)
+            self.ribbon_lbl.configure(text=text, text_color=ink)
+            if cta_text and cta_url:
+                self.ribbon_cta.configure(
+                    text=cta_text, fg_color=ink,
+                    command=lambda u=cta_url: webbrowser.open(u))
+                self.ribbon_cta.grid()
+            else:
+                self.ribbon_cta.grid_remove()
+            self.ribbon.grid()
+            if self._ribbon_job:
+                try: self.after_cancel(self._ribbon_job)
+                except Exception: pass
+                self._ribbon_job = None
+            if hold_ms:
+                self._ribbon_job = self.after(hold_ms, self._hide_ribbon)
+        except Exception:
+            pass
+
+    def _hide_ribbon(self):
+        try:
+            self.ribbon.grid_remove()
+            if self._ribbon_job:
+                try: self.after_cancel(self._ribbon_job)
+                except Exception: pass
+                self._ribbon_job = None
+        except Exception:
+            pass
+
+    # ---------- TOAST GOC DUOI PHAI ----------
+    def _show_toast(self, title, sub="", kind="success", cta_text="", cta_url="",
+                    cta2_text="", cta2_url="", ttl=8000):
+        try:
+            accent, _ink, _icon = self._kind_style(kind)
+            card = ctk.CTkFrame(self, fg_color=SK_CARD, corner_radius=9,
+                                border_width=0, width=286)
+
+            bar = ctk.CTkFrame(card, fg_color=accent, corner_radius=2, width=3)
+            bar.pack(side="left", fill="y", padx=(3, 0), pady=3)
+
+            body = ctk.CTkFrame(card, fg_color="transparent")
+            body.pack(side="left", fill="both", expand=True, padx=(9, 8), pady=8)
+
+            ctk.CTkLabel(body, text=title, anchor="w", justify="left", wraplength=250,
+                font=ctk.CTkFont(family=self.FONT, size=12, weight="bold"),
+                text_color=accent).pack(anchor="w")
+            if sub:
+                ctk.CTkLabel(body, text=sub, anchor="w", justify="left", wraplength=250,
+                    font=ctk.CTkFont(family=self.FONT, size=10),
+                    text_color="#9aa2bd").pack(anchor="w", pady=(1, 0))
+
+            links = [(cta_text, cta_url), (cta2_text, cta2_url)]
+            links = [(t, u) for t, u in links if t and u]
+            if links:
+                lf = ctk.CTkFrame(body, fg_color="transparent")
+                lf.pack(anchor="w", pady=(7, 0))
+                for t, u in links:
+                    ctk.CTkButton(lf, text=t, width=0, height=23, corner_radius=6,
+                        fg_color=SK_SLATE, hover_color="#333a5c", text_color="#cfd4e6",
+                        font=ctk.CTkFont(family=self.FONT, size=10, weight="bold"),
+                        command=lambda url=u: webbrowser.open(url)
+                    ).pack(side="left", padx=(0, 6), ipadx=7)
+
+            ctk.CTkButton(card, text="\u2715", width=20, height=20, corner_radius=5,
+                fg_color="transparent", hover_color=SK_SLATE, text_color=SK_DIM,
+                font=ctk.CTkFont(family=self.FONT, size=11),
+                command=lambda c=card: self._kill_toast(c)
+            ).pack(side="right", anchor="n", padx=(0, 6), pady=6)
+
+            self._toasts.append(card)
+            self._layout_toasts()
+            if ttl:
+                self.after(ttl, lambda c=card: self._kill_toast(c))
+            return card
+        except Exception:
+            return None
+
+    def _layout_toasts(self):
+        """Xep chong tu duoi len, giu toi da 3 cai."""
+        try:
+            while len(self._toasts) > 3:
+                self._kill_toast(self._toasts[0])
+            self.update_idletasks()
+            y = -14
+            for card in reversed(self._toasts):
+                card.place(relx=1.0, rely=1.0, anchor="se", x=-16, y=y)
+                h = card.winfo_reqheight() or 56
+                y -= (h + 8)
+        except Exception:
+            pass
+
+    def _kill_toast(self, card):
+        try:
+            if card in self._toasts:
+                self._toasts.remove(card)
+            card.place_forget()
+            card.destroy()
+            self._layout_toasts()
+        except Exception:
+            pass
+
+    # ---------- BANG CHUONG ----------
+    def _toggle_notif_panel(self):
+        if self._notif_open:
+            self._close_notif_panel()
+        else:
+            self._open_notif_panel()
+
+    def _open_notif_panel(self):
+        try:
+            self._close_notif_panel()
+            self._notif_hist = load_notif_history()
+            p = ctk.CTkFrame(self, fg_color=SK_CARD, corner_radius=10,
+                             border_width=1, border_color=SK_BORDER, width=252)
+            head = ctk.CTkFrame(p, fg_color="transparent")
+            head.pack(fill="x", padx=11, pady=(9, 4))
+            ctk.CTkLabel(head, text="Th\u00f4ng b\u00e1o", anchor="w",
+                font=ctk.CTkFont(family=self.FONT, size=12, weight="bold"),
+                text_color="#cfd4e6").pack(side="left")
+            ctk.CTkButton(head, text="\u2715", width=20, height=20, corner_radius=5,
+                fg_color="transparent", hover_color=SK_SLATE, text_color=SK_DIM,
+                font=ctk.CTkFont(family=self.FONT, size=11),
+                command=self._close_notif_panel).pack(side="right")
+
+            if not self._notif_hist:
+                ctk.CTkLabel(p, text="Ch\u01b0a c\u00f3 th\u00f4ng b\u00e1o n\u00e0o",
+                    font=ctk.CTkFont(family=self.FONT, size=11),
+                    text_color=SK_FAINT).pack(padx=11, pady=(6, 14))
+            else:
+                for it in self._notif_hist[:6]:
+                    row = ctk.CTkFrame(p, fg_color="transparent", height=1)
+                    row.pack(fill="x", padx=11, pady=0)
+                    ctk.CTkFrame(row, fg_color="#262c44", height=1).pack(fill="x")
+                    ctk.CTkLabel(p, text=it.get('title') or '', anchor="w", justify="left",
+                        wraplength=224,
+                        font=ctk.CTkFont(family=self.FONT, size=12),
+                        text_color=SK_TXT).pack(anchor="w", fill="x", padx=11, pady=(7, 0))
+                    ctk.CTkLabel(p, text=it.get('time') or '', anchor="w",
+                        font=ctk.CTkFont(family=self.FONT, size=10),
+                        text_color=SK_FAINT).pack(anchor="w", fill="x", padx=11, pady=(0, 7))
+                ctk.CTkFrame(p, fg_color="transparent", height=4).pack()
+
+            self.update_idletasks()
+            y = self.bell_btn.winfo_rooty() - self.winfo_rooty() + 38
+            p.place(relx=1.0, y=y, anchor="ne", x=-12)
+            self._notif_panel = p
+            self._notif_open = True
+            self._mark_notif_read()
+        except Exception:
+            self._notif_open = False
+
+    def _close_notif_panel(self):
+        try:
+            if getattr(self, '_notif_panel', None):
+                self._notif_panel.place_forget()
+                self._notif_panel.destroy()
+                self._notif_panel = None
+        except Exception:
+            pass
+        self._notif_open = False
+
+    def _mark_notif_unread(self):
+        try:
+            self.bell_btn.configure(text_color="#ff5a52")
+        except Exception:
+            pass
+
+    def _mark_notif_read(self):
+        try:
+            self.bell_btn.configure(text_color=SK_GOLD)
+        except Exception:
+            pass
+
+    # ---------- PILL TRANG THAI MAY CHU ----------
+    def _set_online(self, n):
+        """n = so may dang mo app; None = API khong tra so nay; -1 = mat mang."""
+        try:
+            if n is None:
+                self.online_pill.configure(
+                    text="\u25CF  online", fg_color="#0d3b30", text_color="#6fe8c0")
+            elif n < 0:
+                self.online_pill.configure(
+                    text="\u25CF  offline", fg_color="#2e2430", text_color="#9a8a96")
+            else:
+                self.online_pill.configure(
+                    text="\u25CF  %d online" % n, fg_color="#0d3b30", text_color="#6fe8c0")
+        except Exception:
+            pass
+
+    # ---------- DIEU PHOI TIN ----------
+    def _handle_announcement(self, ann):
+        """Chay tren luong chinh. Moi id chi bung popup mot lan tren moi may."""
+        try:
+            if not ann:
+                return
+            already_seen = (get_seen_announcement() == ann['id'])
+            push_notif_history(ann)
+            self._notif_hist = load_notif_history()
+            if already_seen:
+                return
+            remember_announcement(ann['id'])
+            self._mark_notif_unread()
+
+            kind = ann.get('kind', 'info')
+            title = ann.get('title') or ''
+            msg = ann.get('message') or ''
+
+            if kind == 'critical':
+                self._show_ribbon(title or msg, kind='critical',
+                                  cta_text=ann.get('cta_text', ''),
+                                  cta_url=ann.get('cta_url', ''), hold_ms=0)
+            elif kind in ('success', 'warning'):
+                self._show_ribbon(title, kind=kind,
+                                  cta_text=ann.get('cta_text', ''),
+                                  cta_url=ann.get('cta_url', ''), hold_ms=12000)
+                self._show_toast(title, msg, kind=kind,
+                                 cta_text=ann.get('cta_text', ''),
+                                 cta_url=ann.get('cta_url', ''),
+                                 cta2_text=ann.get('cta2_text', ''),
+                                 cta2_url=ann.get('cta2_url', ''))
+            # kind == info: chi nam trong bang chuong, khong bung gi
+        except Exception:
+            pass
+
+    def _apply_api_extras(self, stats):
+        """Goi tu luong nen: doc active_now + announcement roi day len luong chinh."""
+        try:
+            if not isinstance(stats, dict):
+                self.after(0, lambda: self._set_online(-1))
+                return
+            n = get_active_now(stats)
+            self.after(0, lambda v=n: self._set_online(v))
+            ann = normalize_announcement(stats)
+            if ann:
+                self.after(0, lambda a=ann: self._handle_announcement(a))
+        except Exception:
+            pass
 
     # ===== MARQUEE =====
     def _animate_marquee(self):
@@ -1064,7 +1893,7 @@ class VideoDownloaderApp(ctk.CTk):
         if w < 10:
             w = 540
         c.create_text(self._marquee_x, 11, text=self._marquee_str,
-                      fill="#f0c070", font=(self.FONT, 10), anchor="w")
+                      fill=SK_GOLD, font=(self.FONT, 10), anchor="w")
         text_id = c.create_text(0, -100, text=self._marquee_str,
                                 font=(self.FONT, 10), anchor="w")
         bbox = c.bbox(text_id)
@@ -1216,10 +2045,20 @@ setlocal
 set "NEW_EXE={new_exe}"
 set "TARGET_EXE={current_exe}"
 set "PID={pid}"
+set /a TRIES=0
 :wait_loop
-tasklist /FI "PID eq %PID%" | find "%PID%" >nul
-if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait_loop)
-copy /Y "%NEW_EXE%" "%TARGET_EXE%"
+tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul
+if not errorlevel 1 (
+  set /a TRIES+=1
+  if %TRIES% LSS 30 (timeout /t 1 /nobreak >nul & goto wait_loop)
+)
+set /a COPY_TRIES=0
+:copy_loop
+copy /Y "%NEW_EXE%" "%TARGET_EXE%" >nul 2>nul
+if errorlevel 1 (
+  set /a COPY_TRIES+=1
+  if %COPY_TRIES% LSS 15 (timeout /t 1 /nobreak >nul & goto copy_loop)
+)
 start "" "%TARGET_EXE%"
 del "%NEW_EXE%" >nul 2>nul
 del "%~f0" >nul 2>nul
@@ -1227,8 +2066,13 @@ del "%~f0" >nul 2>nul
             with open(bat_path, 'w', encoding='utf-8') as f:
                 f.write(bat.replace('\n', '\r\n'))
             subprocess.Popen(['cmd', '/c', bat_path], close_fds=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-            self.after(0, lambda: self._alert('Updating', f'Downloaded v{new_version}. The app will restart automatically.', 'success'))
-            self.after(700, self.destroy)
+            self.after(0, lambda: self.status.configure(
+                text=f"Đã tải xong v{new_version}, đang tự khởi động lại...", text_color="#00e0b0"))
+            self.after(0, lambda: self._show_toast(
+                f"Đang cập nhật lên v{new_version}",
+                "App sẽ tự đóng và mở lại bản mới sau 1 giây.",
+                kind="success", ttl=3000))
+            self.after(1200, self.destroy)
         except Exception as e:
             self.after(0, lambda err=str(e): self._show_update_error_dialog(new_version, download_url, err))
 
@@ -1253,6 +2097,14 @@ del "%~f0" >nul 2>nul
             webbrowser.open(download_url)
 
     # ===== FOLDER PICKER =====
+    def _open_download_folder(self):
+        """Mo thu muc tai. Tao truoc neu chua ton tai (chua tai gi lan nao)."""
+        try:
+            os.makedirs(self.download_path, exist_ok=True)
+            os.startfile(self.download_path)
+        except Exception as e:
+            self._alert("Lỗi", f"Không mở được thư mục:\n{self.download_path}\n\n{e}", "error")
+
     def _pick_folder(self):
         chosen = filedialog.askdirectory(title="Chọn thư mục lưu video", initialdir=self.download_path)
         if chosen:
@@ -1262,34 +2114,43 @@ del "%~f0" >nul 2>nul
             self.path_label.configure(text=f"📍 {self.download_path}")
             save_config({'download_path': self.download_path})
 
-    def _import_instagram_cookie(self):
+    def _import_cookie_file(self):
+        """Nạp cookie cho bất kỳ nền tảng nào (tự nhận diện Douyin/TikTok/IG/FB/X...)."""
         choice = self._show_dialog(
-            "Cookie Instagram",
-            "Instagram thuong can phien dang nhap de tai video.\n\nBan co the cho phep app dung cookie trinh duyet tren may nay, hoac chon file cookies.txt da xuat san.",
+            "Nạp cookie đa nền tảng",
+            "Douyin, Instagram, Facebook, X/Twitter... thường cần phiên đăng nhập để tải được video.\n\n"
+            "• Chọn file: nạp cookies.txt đã xuất sẵn (tiện ích 'Get cookies.txt'), app tự nhận nền tảng.\n"
+            "• Dùng trình duyệt: cho phép app đọc cookie Chrome/Edge/Firefox trên máy này.",
             kind="warning",
-            buttons=("Huy", "Chon file", "Dung trinh duyet")
+            buttons=("Hủy", "Chọn file", "Dùng trình duyệt")
         )
-        if choice == "Dung trinh duyet":
+        if choice == "Dùng trình duyệt":
             self.auto_browser_cookies_ok = True
             save_config({'auto_browser_cookies_ok': True})
-            self.status.configure(text="Da bat tu dong dung cookie trinh duyet cho Instagram.", text_color="#00d084")
-            self._alert("Cookie Instagram", "Da bat tu dong dung cookie trinh duyet cho Instagram.\n\nNeu Chrome dang mo va bi khoa cookie, hay dong tat ca cua so Chrome roi thu lai.", "success")
+            self.status.configure(text="Đã bật tự động dùng cookie trình duyệt.", text_color="#00d084")
+            self._alert("Cookie", "Đã bật tự động dùng cookie trình duyệt cho mọi nền tảng.\n\nNếu Chrome đang mở và bị khóa cookie, hãy đóng hết cửa sổ Chrome rồi thử lại.", "success")
             return
-        if choice != "Chon file":
+        if choice != "Chọn file":
             return
         chosen = filedialog.askopenfilename(
-            title="Chon file cookies.txt Instagram",
+            title="Chọn file cookies.txt",
             filetypes=[("Cookie text files", "*.txt"), ("All files", "*.*")]
         )
         if not chosen:
             return
+        slug = detect_cookie_slug(chosen) or 'cookies'
+        target = os.path.join(DATA_DIR, f'{slug}_cookies.txt' if slug != 'cookies' else 'cookies.txt')
         try:
             os.makedirs(DATA_DIR, exist_ok=True)
-            shutil.copyfile(chosen, INSTAGRAM_COOKIE_FILE)
-            self.status.configure(text="Da nap cookie Instagram. Hay thu tai lai link Instagram.", text_color="#00d084")
-            self._alert("Cookie Instagram", f"Da luu cookie Instagram vao:\n{INSTAGRAM_COOKIE_FILE}\n\nHay thu tai lai link Instagram.", "success")
+            shutil.copyfile(chosen, target)
+            name = slug if slug != 'cookies' else 'chung'
+            self.status.configure(text=f"Đã nạp cookie {name}. Hãy tải lại link.", text_color="#00d084")
+            self._alert("Cookie", f"Đã lưu cookie [{name}] vào:\n{target}\n\nHãy bấm tải lại link.", "success")
         except Exception as e:
-            self._alert("Cookie Instagram", f"Khong the luu file cookie:\n{e}", "error")
+            self._alert("Cookie", f"Không lưu được file cookie:\n{e}", "error")
+
+    def _import_instagram_cookie(self):
+        self._import_cookie_file()
 
     # ===== HISTORY =====
     def _refresh_hist(self):
@@ -1325,19 +2186,37 @@ del "%~f0" >nul 2>nul
     def _scan_worker(self, url):
         try:
             limit = self._get_limit()
-            opts = {
-                'quiet': True,
-                'no_warnings': True,
+            platform = detect_platform(url)
+            base_extra = {
                 'extract_flat': True,
                 'skip_download': True,
+                'noplaylist': False,
                 'socket_timeout': 30,
-                'http_headers': {
-                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125 Safari/537.36',
-                },
             }
-            if limit: opts['playlistend'] = limit
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=False)
+            if limit:
+                base_extra['playlistend'] = limit
+            candidates = [{}]
+            for path in platform_cookie_files(platform):
+                candidates.append({'cookiefile': path})
+            for spec in cookie_specs_for(platform)[:3]:
+                candidates.append({'cookiesfrombrowser': spec})
+            info = None
+            last_err = None
+            for cand in candidates:
+                opts = dc.common_ytdlp_opts(platform=platform, extra={**base_extra, **cand})
+                try:
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        info = ydl.extract_info(url, download=False)
+                    if info:
+                        break
+                except Exception as e:
+                    last_err = e
+                    if cand and is_cookie_error(str(e)):
+                        continue
+                    if not cand and not (_is_bot_challenge_error(str(e)) or 'login' in str(e).lower()):
+                        raise
+            if not info:
+                raise last_err or RuntimeError("Không lấy được danh sách video từ kênh")
             entries = info.get('entries', [])
             if not entries and info.get('id'):
                 entries = [info]
@@ -1359,30 +2238,62 @@ del "%~f0" >nul 2>nul
             if n > 100: txt += f"\n... và {n-100} video khác"
             self.after(0, lambda: (self.chan_list.configure(state="normal"), self.chan_list.delete("1.0","end"), self.chan_list.insert("1.0", txt), self.chan_list.configure(state="disabled")))
         except Exception as e:
-            self.after(0, lambda: self.chan_info.configure(text=f"❌ Lỗi: {str(e)[:80]}"))
+            err_clean = dc.strip_ansi(str(e)).splitlines()[0][:100]
+            self.after(0, lambda msg=err_clean: self.chan_info.configure(text=f"❌ Lỗi: {msg}"))
             self.after(0, lambda: self.btn_scan.configure(state="normal"))
 
+    def _all_dl_buttons(self):
+        """Moi nut co the khoi dong mot job tai."""
+        names = ('btn_single', 'btn_bulk', 'btn_chan_dl', 'btn_thumb', 'btn_thumb_bulk')
+        return [getattr(self, n) for n in names if hasattr(self, n)]
+
+    def _set_busy(self, busy):
+        """Khoa/mo tat ca nut tai cung luc. Tranh 2 job chay song song ghi de
+        progress bar / status / history cua nhau."""
+        self._busy = busy
+        state = "disabled" if busy else "normal"
+        for b in self._all_dl_buttons():
+            try:
+                b.configure(state=state)
+            except Exception:
+                pass
+        # "Tai tat ca" (kenh) chi bat khi da co ket qua quet kenh
+        if not busy and not getattr(self, '_chan_videos', None):
+            try:
+                self.btn_chan_dl.configure(state="disabled")
+            except Exception:
+                pass
+
+    def _reject_if_busy(self):
+        if self._busy:
+            self._alert("Đang bận", "Đang có video tải dở. Chờ xong rồi hãy tải tiếp.", "warning")
+            return True
+        return False
+
     def on_chan_download(self):
+        if self._reject_if_busy(): return
         if not self._chan_videos: self._alert("Lỗi", "Quét kênh trước!", "error"); return
         urls = [v['url'] for v in self._chan_videos if v['url']]
         q = self.q_chan.get()
-        self.btn_chan_dl.configure(state="disabled")
-        threading.Thread(target=self._download_engine, args=(urls, q, True), daemon=True).start()
+        self._set_busy(True)
+        threading.Thread(target=self._download_engine_safe, args=(urls, q, True), daemon=True).start()
 
     # ===== DOWNLOADS =====
     def on_single(self):
+        if self._reject_if_busy(): return
         urls = extract_urls(self.single_url.get().strip())
         if not urls: self._alert("Lỗi", "Nhập link!", "error"); return
-        self.btn_single.configure(state="disabled")
-        threading.Thread(target=self._download_engine, args=([urls[0]], self.q_menu.get()), daemon=True).start()
+        self._set_busy(True)
+        threading.Thread(target=self._download_engine_safe, args=([urls[0]], self.q_menu.get()), daemon=True).start()
 
     def on_bulk(self):
+        if self._reject_if_busy(): return
         txt = self.bulk_text.get("1.0", "end").strip()
         if not txt: self._alert("Lỗi", "Dán link!", "error"); return
         urls = extract_urls(txt)
         if not urls: self._alert("Lỗi", "Không tìm thấy link hợp lệ!", "error"); return
-        self.btn_bulk.configure(state="disabled")
-        threading.Thread(target=self._download_engine, args=(urls, self.q_bulk.get()), daemon=True).start()
+        self._set_busy(True)
+        threading.Thread(target=self._download_engine_safe, args=(urls, self.q_bulk.get()), daemon=True).start()
 
     def _paste_to(self, entry):
         """Quick-paste only clean URLs from clipboard/share text."""
@@ -1443,31 +2354,62 @@ del "%~f0" >nul 2>nul
             pass
         self.after(900, self._watch_clipboard)
 
+    def _download_engine_safe(self, *a, **kw):
+        """Bao dam _busy luon duoc mo khoa du engine co crash giua chung."""
+        try:
+            self._download_engine(*a, **kw)
+        finally:
+            self.after(0, lambda: self._set_busy(False))
+
+    def _thumb_work_safe(self, *a, **kw):
+        try:
+            self._thumb_work(*a, **kw)
+        finally:
+            self.after(0, lambda: self._set_busy(False))
+
     def _download_engine(self, urls, quality, is_channel=False):
+        os.makedirs(self.download_path, exist_ok=True)
+        has_ff = dc.has_ffmpeg()
+        global HAS_FFMPEG, FORMAT_MAP
+        HAS_FFMPEG = has_ff
+        FORMAT_MAP = get_format_map()
+
         total = len(urls); ok = 0; failures = []
-        fmt = FORMAT_MAP.get(quality, "bestvideo+bestaudio/best")
+        fmt = FORMAT_MAP.get(quality, "bestvideo+bestaudio/best" if has_ff else "best[ext=mp4]/best")
         is_mp3 = quality == "Chỉ Lấy Nhạc (MP3)"
-        ydl_opts = {
-            'format': fmt, 'quiet': True, 'no_warnings': True,
-            'progress_hooks': [self._hook], 'noplaylist': True,
-            'concurrent_fragment_downloads': 8, # Tối ưu đa luồng
+        ydl_opts = dc.common_ytdlp_opts(extra={
+            'format': fmt,
+            'progress_hooks': [self._hook],
             'retries': 15,
             'fragment_retries': 15,
-            'http_chunk_size': 10485760, # 10MB chunks để tải mượt hơn
             'socket_timeout': 45,
-            'noprogress': True,
-            'http_headers': {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125 Safari/537.36',
-            },
-        }
-        if HAS_FFMPEG:
+        })
+        if has_ff:
             ydl_opts['merge_output_format'] = 'mp4'
         if is_mp3:
-            if HAS_FFMPEG:
+            if has_ff:
                 ydl_opts['postprocessors'] = [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3', 'preferredquality': '192'}]
                 ydl_opts.pop('merge_output_format', None)
             else:
                 ydl_opts['format'] = 'bestaudio/best'
+
+        expanded = []
+        for u in urls:
+            if is_list_url(u):
+                self.after(0, lambda u=u: self.status.configure(
+                    text=f"Link kênh/danh sách, đang lấy từng video: {u[:50]}...", text_color="white"))
+                # Tab Kenh dung o Gioi han; o tai le/hang loat khong thay o do nen chi lay 10 video moi nhat
+                limit = self._get_limit() if is_channel else SINGLE_LIST_LIMIT
+                try:
+                    items = expand_list_url(u, limit)
+                except Exception as e:
+                    items = []
+                    failures.append((u, f"Không đọc được danh sách video: {dc.strip_ansi(str(e)).splitlines()[0][:150]}"))
+                expanded.extend(x for x in items if x not in expanded)
+            elif u not in expanded:
+                expanded.append(u)
+        urls = expanded
+        total = len(urls)
 
         self.after(0, lambda: (self.pbar.grid(), self.pbar.set(0)))
         for i, url in enumerate(urls):
@@ -1478,21 +2420,38 @@ del "%~f0" >nul 2>nul
                 info = None
                 src = None
                 last_err = ""
+                platform = detect_platform(url)
                 failed_cookie_browsers = set()
 
                 allow_browser_cookies = self.auto_browser_cookies_ok or not is_instagram_url(url)
                 for attempt_label, extra_opts in download_attempts_for(url, allow_browser_cookies=allow_browser_cookies):
+                    cookie_browser = None
                     try:
+                        if extra_opts.get('_fallback_source'):
+                            self.after(0, lambda label=attempt_label, p=platform: self.status.configure(
+                                text=f"[{i+1}/{total}] {p}: đang tải ({label})...", text_color="#f0c070"))
+                            alt = tikwm_info(url)
+                            if alt and alt.get('direct_url'):
+                                alt_path = tmp.replace('%(ext)s', 'mp4')
+                                download_binary(alt['direct_url'], alt_path, referer=PLATFORM_REFERERS.get(platform))
+                                info, src = alt, alt_path
+                                break
+                            continue
                         cookie_spec = extra_opts.get('cookiesfrombrowser') if extra_opts else None
                         cookie_browser = cookie_spec[0] if isinstance(cookie_spec, tuple) and cookie_spec else None
-                        if is_instagram_url(url) and cookie_browser in failed_cookie_browsers:
+                        if cookie_browser and cookie_browser in failed_cookie_browsers:
                             continue
                         attempt_opts = dict(ydl_opts)
                         attempt_opts['http_headers'] = dict(ydl_opts.get('http_headers') or {})
-                        if is_douyin_url(url):
-                            attempt_opts['http_headers'].update(douyin_headers())
-                        elif is_instagram_url(url):
-                            attempt_opts['http_headers'].update(instagram_headers())
+                        yt_fallback_prog = bool(extra_opts.get('_yt_fallback_prog'))
+                        # Merge extractor_args instead of overwriting
+                        if extra_opts.get('extractor_args'):
+                            merged_ea = dict(ydl_opts.get('extractor_args') or {})
+                            merged_ea.update(extra_opts['extractor_args'])
+                            attempt_opts['extractor_args'] = merged_ea
+                        extra_copy = {k: v for k, v in extra_opts.items() if k not in ('extractor_args', '_yt_fallback_prog')}
+                        attempt_opts['http_headers'].update(platform_headers(platform))
+                        if is_instagram_url(url):
                             attempt_opts.update({
                                 'socket_timeout': 20,
                                 'retries': 3,
@@ -1501,51 +2460,45 @@ del "%~f0" >nul 2>nul
                                 'concurrent_fragment_downloads': 12,
                                 'http_chunk_size': 20971520,
                             })
-                        attempt_opts.update(extra_opts)
+                        if yt_fallback_prog and not is_mp3:
+                            attempt_opts['format'] = 'best[ext=mp4]/best'
+                        attempt_opts.update(extra_copy)
                         attempt_opts['outtmpl'] = {'default': tmp}
-                        self.after(0, lambda label=attempt_label: self.status.configure(
-                            text=f"[{i+1}/{total}] Đang tải ({label})...", text_color="white"))
+                        self.after(0, lambda label=attempt_label, p=platform: self.status.configure(
+                            text=f"[{i+1}/{total}] {p}: đang tải ({label})...", text_color="white"))
                         with yt_dlp.YoutubeDL(attempt_opts) as ydl:
                             info = ydl.extract_info(url, download=True)
                             if info:
-                                src = ydl.prepare_filename(info)
-                        if info:
+                                prefer = ".mp3" if is_mp3 else (".mp4" if has_ff else None)
+                                src = dc.resolve_downloaded_file(ydl, info, tmp, prefer_ext=prefer) or ydl.prepare_filename(info)
+                        if info and src and os.path.exists(src):
                             break
+                        info = None
+                        src = None
                     except Exception as e:
-                        last_err = str(e).split('\n')[0][:180]
-                        low_err = last_err.lower()
-                        if is_instagram_url(url) and cookie_browser and (
-                            'dpapi' in low_err
-                            or 'could not copy' in low_err
-                            or 'cookie database' in low_err
-                            or 'failed to decrypt' in low_err
-                        ):
+                        err = dc.strip_ansi(str(e)).split('\n')[0][:180]
+                        if dc.is_extractor_stale_error(err):
+                            dc.check_and_update_ytdlp_async(force=True)
+                        if cookie_browser and is_cookie_error(err):
                             failed_cookie_browsers.add(cookie_browser)
+                            # Cookie trinh duyet bi khoa chi la duong du phong: giu loi that cua lan thu truoc
+                            last_err = last_err or err
+                        else:
+                            last_err = err
                         info = None
                         src = None
 
                 if not info:
-                    if is_instagram_url(url):
-                        try:
-                            info, src = instagram_public_download(url, tmp)
-                        except Exception as e:
-                            last_err = str(e).split('\n')[0][:180] or last_err
-                    if is_douyin_url(url):
-                        low_err = (last_err or '').lower()
-                        if 'unsupported url' in low_err or '404' in low_err:
-                            last_err = "Link Douyin rút gọn đã hết hạn/sai hoặc bị chuyển về trang chủ. Hãy copy lại link mới từ Douyin."
-                        elif 'cookie' in low_err or 'dpapi' in low_err or 'fresh cookies' in low_err:
-                            last_err = "Douyin chặn tải thường và yêu cầu cookie hợp lệ. Hãy thử link public khác hoặc đăng nhập Douyin rồi xuất cookies."
-                        else:
-                            last_err = last_err or "Douyin yêu cầu cookie hợp lệ hoặc link public còn hạn."
-                    elif is_instagram_url(url):
-                        low_err = (last_err or '').lower()
-                        if 'empty media response' in low_err or 'login' in low_err or 'cookie' in low_err or 'dpapi' in low_err:
-                            last_err = f"Instagram da thu che do public/proxy nhung chua lay duoc video. {instagram_missing_reason()}"
-                        else:
-                            last_err = last_err or f"Instagram khong tra ve thong tin video. {instagram_missing_reason()}"
+                    # === NGUON PHU: tikwm / instagram public / cobalt-resolver ===
+                    self.after(0, lambda p=platform: self.status.configure(
+                        text=f"[{i+1}/{total}] {p}: đang thử nguồn phụ...", text_color="#f0c070"))
+                    try:
+                        info, src = fallback_download(url, tmp, platform)
+                    except Exception as e:
+                        last_err = dc.strip_ansi(str(e)).split('\n')[0][:180] or last_err
+                        info, src = None, None
                     if not info:
-                        failures.append((url, last_err or "Không lấy được thông tin video"))
+                        failures.append((url, platform_error_hint(platform, last_err)))
                         continue
 
                 raw = info.get('fulltitle') or info.get('title') or ''
@@ -1554,134 +2507,201 @@ del "%~f0" >nul 2>nul
                     if d: raw = d.split('\n')[0]
                 if not raw: raw = info.get('alt_title') or 'video'
                 clean = clean_filename(raw, info.get('id', 'x'))
-                if is_mp3:
+                if is_mp3 and src:
                     mp3 = os.path.splitext(src)[0] + ".mp3"
-                    if os.path.exists(mp3): src = mp3
-                ext = os.path.splitext(src)[1]
-                dst = os.path.join(self.download_path, f"{clean}{ext}")
-                if os.path.exists(src):
+                    if os.path.exists(mp3):
+                        src = mp3
+                    elif has_ff and not src.lower().endswith('.mp3') and os.path.exists(src):
+                        # File tu nguon phu hoac fallback la mp4/webm -> tach nhac ra mp3 cho dung lua chon
+                        ff_bin = dc.find_ffmpeg() or 'ffmpeg'
+                        try:
+                            subprocess.run(
+                                [ff_bin, '-y', '-i', src, '-vn', '-acodec', 'libmp3lame', '-b:a', '192k', mp3],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600,
+                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+                            )
+                            if os.path.exists(mp3) and os.path.getsize(mp3) > 0:
+                                try:
+                                    os.remove(src)
+                                except:
+                                    pass
+                                src = mp3
+                        except:
+                            pass
+                if src and not os.path.exists(src):
+                    src = dc.resolve_downloaded_file(None, info, tmp, prefer_ext=".mp3" if is_mp3 else (".mp4" if has_ff else None))
+                if src and os.path.exists(src):
+                    ext = os.path.splitext(src)[1] or (".mp3" if is_mp3 else ".mp4")
+                    dst = os.path.join(self.download_path, f"{clean}{ext}")
                     c = 1
                     while os.path.exists(dst):
                         dst = os.path.join(self.download_path, f"{clean} ({c}){ext}"); c += 1
-                    os.rename(src, dst); ok += 1
+                    os.replace(src, dst); ok += 1
                     self.history.append({"url": url, "title": clean, "type": "mp3" if is_mp3 else "video", "time": time.strftime("%Y-%m-%d %H:%M")})
                 else:
                     failures.append((url, "File không tồn tại sau khi tải"))
             except Exception as e:
-                err_short = str(e).split('\n')[0][:120]
+                err_short = dc.strip_ansi(str(e)).split('\n')[0][:140]
                 failures.append((url, err_short))
                 self.after(0, lambda err=err_short: self.status.configure(
                     text=f"❌ {err[:70]}", text_color="#ff7675"))
+            finally:
+                # Don file tam con sot (_tmp_..., .part, .ytdl) khi tai loi giua chung.
+                # File thanh cong da duoc os.replace di noi khac nen khong bi dinh.
+                try:
+                    import glob as _glob
+                    patt = os.path.join(self.download_path, f"_tmp_{threading.get_ident()}_{i}*")
+                    for junk in _glob.glob(patt):
+                        try:
+                            os.remove(junk)
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
         # Batch save history once
         save_history(self.history)
-        # Record download visits (gửi lên Google Sheet + local)
+        # Record download visits (gui len Google Sheet + local)
         if ok > 0:
-            for _ in range(ok):
-                record_visit('download')
-            self._set_chart_data(self._chart_data, self._chart_total + ok)
+            record_visits_batch('download', ok)
+            self.after(0, lambda t=self._chart_total + ok: self._set_chart_data(self._chart_data, t))
             threading.Thread(target=self._refresh_chart_from_api, daemon=True).start()
         self.after(0, lambda: self._finish(ok, total, is_channel, failures))
 
     def _finish(self, ok, total, is_channel=False, failures=None):
         failures = failures or []
-        self.btn_single.configure(state="normal"); self.btn_bulk.configure(state="normal"); self.btn_chan_dl.configure(state="normal")
+        # Link kenh khong doc duoc danh sach thi total=0 nhung van co loi: dem theo so loi, khong bao 0/0
+        total = max(total, ok + len(failures))
+        self._set_busy(False)
         self.pbar.set(1.0 if ok > 0 else 0)
         self.status.configure(text=f"✅ Thành công {ok}/{total}!" if ok > 0 else f"❌ Thất bại {total}/{total}", text_color="white")
         self._refresh_hist()
         if ok > 0 and not failures:
             self._alert("Kết quả", f"✅ Đã tải {ok}/{total} {'video từ kênh' if is_channel else 'video'}.\n📁 {self.download_path}", "success")
         elif ok > 0 and failures:
-            detail = "\n".join([f"❌ {u[:60]}\n   ↳ {e[:80]}" for u, e in failures[:8]])
+            detail = "\n".join([f"❌ {u[:60]}\n   ↳ {e[:160]}" for u, e in failures[:8]])
             if len(failures) > 8: detail += f"\n... và {len(failures)-8} link khác thất bại"
             self._alert("Kết quả", f"✅ Thành công: {ok}/{total}\n❌ Thất bại: {len(failures)}\n\n{detail}", "warning")
         elif failures:
-            detail = "\n".join([f"❌ {u[:60]}\n   ↳ {e[:80]}" for u, e in failures[:6]])
+            detail = "\n".join([f"❌ {u[:60]}\n   ↳ {e[:180]}" for u, e in failures[:6]])
             if len(failures) > 6: detail += f"\n... và {len(failures)-6} link khác"
             self._alert("Thất bại", f"Không tải được {total} video.\n\n{detail}\n\n💡 Kiểm tra lại link hoặc kết nối mạng.", "error")
         elif total > 0:
             self._alert("Thất bại", "Không tải được video.\n💡 Kiểm tra link hoặc kết nối mạng.", "error")
 
     def _hook(self, d):
-        if d['status'] == 'downloading':
+        if d.get('status') == 'downloading':
             now = time.time()
             if now - self._last_hook_time < 0.25: return
             self._last_hook_time = now
             try:
-                p = float(d.get('_percent_str', '0%').replace('%', '').strip()) / 100
-                spd = d.get('_speed_str', ''); eta = d.get('_eta_str', '')
-                self.after(0, lambda: self.pbar.set(p))
-                self.after(0, lambda: self.status.configure(text=f"Đang tải: {d.get('_percent_str','0%')} — {spd} — ETA: {eta}"))
-            except: pass
-        elif d['status'] == 'finished':
-            self.after(0, lambda: (self.pbar.set(0.95), self.status.configure(text="Đang hoàn thiện...")))
+                dl_b = d.get('downloaded_bytes') or 0
+                tot_b = d.get('total_bytes') or d.get('total_bytes_estimate') or 0
+                if tot_b > 0:
+                    p = max(0.0, min(1.0, float(dl_b) / float(tot_b)))
+                    pct_txt = f"{p * 100:.1f}%"
+                else:
+                    pct_raw = dc.strip_ansi(d.get('_percent_str', '0%')).replace('%', '').strip()
+                    p = max(0.0, min(1.0, float(pct_raw) / 100.0)) if pct_raw and pct_raw != 'N/A' else 0.0
+                    pct_txt = f"{p * 100:.1f}%"
+                spd = dc.strip_ansi(d.get('_speed_str', '')).strip()
+                eta = dc.strip_ansi(d.get('_eta_str', '')).strip()
+                info_parts = [f"Đang tải: {pct_txt}"]
+                if spd and spd != 'Unknown B/s':
+                    info_parts.append(spd)
+                if eta and eta != 'Unknown':
+                    info_parts.append(f"ETA: {eta}")
+                status_txt = " | ".join(info_parts)
+                self.after(0, lambda val=p: self.pbar.set(val))
+                self.after(0, lambda txt=status_txt: self.status.configure(text=txt))
+            except Exception:
+                pass
+        elif d.get('status') == 'finished':
+            self.after(0, lambda: (self.pbar.set(0.95), self.status.configure(text="Đang ghép file và hoàn thiện...")))
 
     # ===== THUMBNAIL =====
     def on_thumb(self):
+        if self._reject_if_busy(): return
         urls = extract_urls(self.thumb_url.get().strip())
         if not urls: self._alert("Lỗi", "Nhập link!", "error"); return
-        self.btn_thumb.configure(state="disabled"); self.thumb_info.configure(text="⏳ Đang tải...")
-        threading.Thread(target=self._thumb_work, args=([urls[0]],), daemon=True).start()
+        self._set_busy(True); self.thumb_info.configure(text="⏳ Đang tải...")
+        threading.Thread(target=self._thumb_work_safe, args=([urls[0]],), daemon=True).start()
 
     def on_thumb_bulk(self):
+        if self._reject_if_busy(): return
         txt = self.thumb_bulk.get("1.0", "end").strip()
         urls = extract_urls(txt)
         if not urls: self._alert("Lỗi", "Dán link!", "error"); return
-        self.btn_thumb_bulk.configure(state="disabled")
-        threading.Thread(target=self._thumb_work, args=(urls,), daemon=True).start()
+        self._set_busy(True)
+        threading.Thread(target=self._thumb_work_safe, args=(urls,), daemon=True).start()
 
     def _thumb_work(self, urls):
+        os.makedirs(self.download_path, exist_ok=True)
         ok = 0
         failures = []
-        # Reuse single yt-dlp instance for all thumbnails — much faster
-        ydl_opts = {
-            'quiet': True,
-            'no_warnings': True,
+        ydl_opts = dc.common_ytdlp_opts(extra={
             'skip_download': True,
             'socket_timeout': 30,
-            'http_headers': {
-                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125 Safari/537.36',
-            },
-        }
+        })
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             for i, url in enumerate(urls):
                 try:
                     self.after(0, lambda idx=i+1: self.thumb_info.configure(text=f"⏳ [{idx}/{len(urls)}]..."))
                     info = ydl.extract_info(url, download=False)
-                    thumb = info.get('thumbnail')
+                    orig_thumb = info.get('thumbnail')
                     thumbs = info.get('thumbnails') or []
                     if thumbs:
-                        thumb = (thumbs[-1].get('url') or thumb)
+                        orig_thumb = (thumbs[-1].get('url') or orig_thumb)
                     title = clean_filename(info.get('title', 'thumb'), info.get('id', 'x'))
                     vid_id = info.get('id', '')
-                    if 'youtube' in info.get('extractor', '').lower() and vid_id:
-                        thumb = f"https://img.youtube.com/vi/{vid_id}/maxresdefault.jpg"
-                    if thumb:
-                        parsed = urllib.parse.urlparse(thumb)
-                        ext = os.path.splitext(parsed.path)[1].lower()
-                        if ext not in ('.jpg', '.jpeg', '.png', '.webp'):
-                            ext = '.jpg'
-                        path = os.path.join(self.download_path, f"{title}_thumb{ext}")
-                        c = 1
-                        while os.path.exists(path): path = os.path.join(self.download_path, f"{title}_thumb ({c}){ext}"); c += 1
-                        download_binary(thumb, path, referer=url); ok += 1
-                        self.history.append({"url": url, "title": title, "type": "thumbnail", "time": time.strftime("%Y-%m-%d %H:%M")})
-                    else:
-                        failures.append((url, "Không tìm thấy thumbnail"))
+                    thumb_candidates = []
+                    if 'youtube' in (info.get('extractor') or '').lower() and vid_id:
+                        thumb_candidates.extend([
+                            f"https://img.youtube.com/vi/{vid_id}/maxresdefault.jpg",
+                            f"https://img.youtube.com/vi/{vid_id}/sddefault.jpg",
+                            f"https://img.youtube.com/vi/{vid_id}/hqdefault.jpg",
+                        ])
+                    if orig_thumb and orig_thumb not in thumb_candidates:
+                        thumb_candidates.append(orig_thumb)
+                    saved = False
+                    last_dl_err = None
+                    for cand_thumb in thumb_candidates:
+                        try:
+                            parsed = urllib.parse.urlparse(cand_thumb)
+                            ext = os.path.splitext(parsed.path)[1].lower()
+                            if ext not in ('.jpg', '.jpeg', '.png', '.webp'):
+                                ext = '.jpg'
+                            path = os.path.join(self.download_path, f"{title}_thumb{ext}")
+                            c = 1
+                            while os.path.exists(path):
+                                path = os.path.join(self.download_path, f"{title}_thumb ({c}){ext}"); c += 1
+                            download_binary(cand_thumb, path, referer=url)
+                            if os.path.isfile(path) and os.path.getsize(path) > 512:
+                                saved = True
+                                ok += 1
+                                self.history.append({"url": url, "title": title, "type": "thumbnail", "time": time.strftime("%Y-%m-%d %H:%M")})
+                                break
+                            try:
+                                os.remove(path)
+                            except Exception:
+                                pass
+                        except Exception as dl_e:
+                            last_dl_err = dl_e
+                    if not saved:
+                        failures.append((url, str(last_dl_err or "Không tìm thấy thumbnail").split('\n')[0][:120]))
                 except Exception as e:
-                    failures.append((url, str(e).split('\n')[0][:100]))
+                    failures.append((url, dc.strip_ansi(str(e)).split('\n')[0][:120]))
         if ok > 0:
-            self._set_chart_data(self._chart_data, self._chart_total + ok)
+            self.after(0, lambda t=self._chart_total + ok: self._set_chart_data(self._chart_data, t))
             threading.Thread(target=self._refresh_chart_from_api, daemon=True).start()
         save_history(self.history)
         self.after(0, lambda: self.thumb_info.configure(text=f"✅ Đã tải {ok}/{len(urls)} thumbnail" if not failures else f"⚠️ Tải {ok}/{len(urls)} thumbnail, lỗi {len(failures)} link"))
-        self.after(0, lambda: self.btn_thumb.configure(state="normal"))
-        self.after(0, lambda: self.btn_thumb_bulk.configure(state="normal"))
+        self.after(0, lambda: self._set_busy(False))
         self.after(0, self._refresh_hist)
 
     # ===== COFFEE FOOTER =====
     def _build_coffee_footer(self):
         foot = ctk.CTkFrame(self, fg_color="transparent")
-        foot.grid(row=5, column=0, pady=(0, 8), sticky="ew")
+        foot.grid(row=6, column=0, pady=(0, 8), sticky="ew")
         foot.grid_columnconfigure(0, weight=1)
         foot.grid_columnconfigure(1, weight=1)
         foot.grid_columnconfigure(2, weight=1)
@@ -1689,14 +2709,14 @@ del "%~f0" >nul 2>nul
         # Dev Info (Bottom Left)
         dev_frame = ctk.CTkFrame(foot, fg_color="transparent")
         dev_frame.grid(row=0, column=0, sticky="sw", padx=16)
-        
-        dev_lbl = ctk.CTkLabel(dev_frame, text="💻 Dev by Hoàng Đức", font=ctk.CTkFont(family=self.FONT, size=12, weight="bold"), text_color="#3498db", cursor="hand2")
+
+        dev_lbl = ctk.CTkLabel(dev_frame, text="🌐 ducpt.com", font=ctk.CTkFont(family=self.FONT, size=12, weight="bold"), text_color="#3498db", cursor="hand2")
         dev_lbl.pack(anchor="w")
-        dev_lbl.bind("<Button-1>", lambda e: webbrowser.open("https://www.facebook.com/ducserving"))
-        
-        dev_sub = ctk.CTkLabel(dev_frame, text="Hỗ trợ & Góp ý", font=ctk.CTkFont(family=self.FONT, size=10), text_color="#7f8c8d", cursor="hand2")
+        dev_lbl.bind("<Button-1>", lambda e: webbrowser.open("https://ducpt.com"))
+
+        dev_sub = ctk.CTkLabel(dev_frame, text="Hỗ trợ & Công cụ", font=ctk.CTkFont(family=self.FONT, size=10), text_color="#7f8c8d", cursor="hand2")
         dev_sub.pack(anchor="w")
-        dev_sub.bind("<Button-1>", lambda e: webbrowser.open("https://www.facebook.com/ducserving"))
+        dev_sub.bind("<Button-1>", lambda e: webbrowser.open("https://ducpt.com/autopin"))
 
         # Coffee Info (Centered)
         coffee_frame = ctk.CTkFrame(foot, fg_color="transparent")
@@ -1715,75 +2735,30 @@ del "%~f0" >nul 2>nul
         else:
             self.coffee_lbl = ctk.CTkLabel(coffee_frame, text="☕", font=ctk.CTkFont(size=36), text_color="#e67e22", cursor="hand2")
         self.coffee_lbl.pack()
-        ctk.CTkLabel(coffee_frame, text="Mời cafe ☕", font=ctk.CTkFont(family=self.FONT, size=10), text_color="#665544").pack()
+        self.coffee_lbl.bind("<Button-1>", lambda e: webbrowser.open("https://ducpt.com/autopin"))
+        support_lbl = ctk.CTkLabel(coffee_frame, text="ducpt.com/autopin ☕", font=ctk.CTkFont(family=self.FONT, size=10), text_color="#665544", cursor="hand2")
+        support_lbl.pack()
+        support_lbl.bind("<Button-1>", lambda e: webbrowser.open("https://ducpt.com/autopin"))
 
-        # QR popup
         self._qr_popup = None
-        # Load QR once
         self._qr_ctk_img = None
-        try:
-            qr_path = resource_path("real_qr.png")
-            if os.path.exists(qr_path):
-                qi = Image.open(qr_path)
-                self._qr_ctk_img = ctk.CTkImage(light_image=qi, dark_image=qi, size=(200, 200))
-        except: pass
-        # Bind hover
-        self.coffee_lbl.bind("<Enter>", self._show_qr)
-        self.coffee_lbl.bind("<Leave>", self._schedule_hide_qr)
 
     def _show_qr(self, event=None):
-        if self._qr_popup and self._qr_popup.winfo_exists():
-            return
-        if not self._qr_ctk_img:
-            return
-        p = ctk.CTkToplevel(self)
-        p.overrideredirect(True)
-        p.attributes('-topmost', True)
-        p.configure(fg_color="#0d0906")
-        # Build content
-        ctk.CTkLabel(p, text="☕ Mời Cafe Tác Giả", font=ctk.CTkFont(family=self.FONT, size=16, weight="bold"),
-            text_color="#f0c070").pack(pady=(12, 6))
-        qf = ctk.CTkFrame(p, fg_color="white", corner_radius=10)
-        qf.pack(padx=16, pady=6)
-        ctk.CTkLabel(qf, image=self._qr_ctk_img, text="", fg_color="white").pack(padx=10, pady=10)
-        ctk.CTkLabel(p, text="Quét mã QR để chuyển khoản ☕✨",
-            font=ctk.CTkFont(family=self.FONT, size=11), text_color="#c0946a").pack(pady=(4, 10))
-        # Position above coffee icon
-        p.update_idletasks()
-        pw, ph = p.winfo_reqwidth(), p.winfo_reqheight()
-        cx = self.coffee_lbl.winfo_rootx() + self.coffee_lbl.winfo_width() // 2 - pw // 2
-        cy = self.coffee_lbl.winfo_rooty() - ph - 8
-        p.geometry(f"+{cx}+{cy}")
-        self._qr_popup = p
-        # Keep popup alive while mouse is on it
-        p.bind("<Enter>", lambda e: None)
-        p.bind("<Leave>", self._schedule_hide_qr)
+        pass
 
     def _schedule_hide_qr(self, event=None):
-        self.after(300, self._try_hide_qr)
+        pass
 
     def _try_hide_qr(self):
-        if not self._qr_popup or not self._qr_popup.winfo_exists():
-            return
-        try:
-            mx, my = self.winfo_pointerx(), self.winfo_pointery()
-            cx, cy = self.coffee_lbl.winfo_rootx(), self.coffee_lbl.winfo_rooty()
-            cw, ch = self.coffee_lbl.winfo_width(), self.coffee_lbl.winfo_height()
-            if cx <= mx <= cx + cw and cy <= my <= cy + ch:
-                return
-            px, py = self._qr_popup.winfo_rootx(), self._qr_popup.winfo_rooty()
-            pw, ph = self._qr_popup.winfo_width(), self._qr_popup.winfo_height()
-            if px <= mx <= px + pw and py <= my <= py + ph:
-                return
-        except: pass
-        self._qr_popup.destroy()
-        self._qr_popup = None
+        pass
 
     # ===== USER CHART =====
     def _register_and_fetch_count(self):
         """Record 'open' visit → POST lên Google Sheet → hiển thị tổng toàn cầu."""
         # Record this app open (POST to API + local)
         _, api_result = record_visit('open')
+        # Doc active_now + announcement ngay lan mo app dau tien
+        self._apply_api_extras(api_result)
         # If API returned data, use it directly
         global_stats = normalize_global_stats(api_result)
         if global_stats:
@@ -1805,6 +2780,7 @@ del "%~f0" >nul 2>nul
     def _refresh_chart_from_api(self):
         """Fetch global stats from API in background thread."""
         stats = fetch_global_stats()
+        self._apply_api_extras(stats)
         global_stats = normalize_global_stats(stats)
         if global_stats:
             total = global_stats['total']
@@ -1854,8 +2830,9 @@ del "%~f0" >nul 2>nul
         if w < 80 or h < 60:
             return
 
-        BAR_COLOR = "#56B4D9"
-        GRID_COLOR = "#2a2a40"
+        BAR_COLOR = "#4f9dd6"
+        TODAY_COLOR = SK_ACCENT
+        GRID_COLOR = "#242a42"
 
         data = self._chart_data
         if not data:
@@ -1891,14 +2868,70 @@ del "%~f0" >nul 2>nul
             y_top = chart_bottom - bar_h
 
             if bar_h > 0:
+                fill = TODAY_COLOR if i == n - 1 else BAR_COLOR
                 c.create_rectangle(x1, y_top, x2, chart_bottom,
-                                   fill=BAR_COLOR, outline="", width=0)
+                                   fill=fill, outline="", width=0)
 
         # Base line
         c.create_line(pad_x, chart_bottom, w - pad_x,
                       chart_bottom, fill="#3a3a55", width=1)
 
+def _run_self_test(out_path=None):
+    """Headless runtime verification for frozen EXE without opening any GUI window."""
+    report = {"ok": False, "frozen": bool(getattr(sys, "frozen", False)), "app_version": APP_VERSION}
+    try:
+        report["yt_dlp_version"] = getattr(getattr(yt_dlp, "version", None), "__version__", "")
+        report["yt_dlp_source"] = YTDLP_SOURCE
+        report["ffmpeg"] = dc.find_ffmpeg()
+        report["qjs"] = dc.find_qjs()
+        report["js_runtimes"] = list(dc.find_js_runtimes().keys())
+        # Verify bundled assets
+        assets = {}
+        for name in ("icon.ico", "coffee.png", "real_qr.png", "donors.json"):
+            p = resource_path(name)
+            assets[name] = os.path.getsize(p) if os.path.isfile(p) else -1
+        report["assets"] = assets
+        Image.open(resource_path("coffee.png")).verify()
+        # Verify pin_bridge import + live port check
+        import pin_bridge as _pb
+        report["pin_bridge_has_khoi_dong"] = hasattr(_pb, "khoi_dong_bridge")
+        report["pin_bridge_8765_alive"] = _pb._la_pin_bridge_that(8765)
+        # Verify clean-PC YouTube extraction using ONLY bundled qjs.exe
+        orig_path = os.environ.get("PATH", "")
+        os.environ["PATH"] = r"C:\Windows\System32;C:\Windows"
+        try:
+            opts = dc.common_ytdlp_opts(platform="YouTube", extra={"format": _FMT_NOFFMPEG["1080p"]})
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info("https://www.youtube.com/watch?v=jNQXAC9IVRw", download=False)
+            report["clean_pc_yt_ok"] = bool(info and info.get("id") == "jNQXAC9IVRw")
+            report["clean_pc_yt_title"] = (info or {}).get("title")
+        finally:
+            os.environ["PATH"] = orig_path
+        report["ok"] = (
+            report["assets"].get("coffee.png", 0) > 100_000
+            and bool(report["qjs"])
+            and report["pin_bridge_has_khoi_dong"]
+            and report["clean_pc_yt_ok"]
+        )
+    except Exception as e:
+        report["error"] = f"{type(e).__name__}: {e}"
+    if out_path:
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=2)
+    else:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if report.get("ok") else 1
+
+
 if __name__ == "__main__":
+    if "--self-test" in sys.argv:
+        out_file = None
+        if "--self-test-out" in sys.argv:
+            idx = sys.argv.index("--self-test-out")
+            if idx + 1 < len(sys.argv):
+                out_file = sys.argv[idx + 1]
+        sys.exit(_run_self_test(out_file))
+    threading.Thread(target=start_pin_bridge_thread, daemon=True).start()
     app = VideoDownloaderApp()
     app.mainloop()
 
