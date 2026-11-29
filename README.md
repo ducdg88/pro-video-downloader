@@ -18,8 +18,8 @@
 
 ### Cách 1: Tải file .exe (Khuyến nghị)
 
-1. Vào trang **[Releases](../../releases/latest)**
-2. Tải file **`Pro Video Downloader.exe`**
+1. Vào trang **[Releases](../../releases/latest)** hoặc bấm **[Tải trực tiếp bản mới nhất](https://github.com/ducdg88/pro-video-downloader/releases/latest/download/Pro_VideoDownloader_HoangDuc.exe)**
+2. Tải file **`Pro_VideoDownloader_HoangDuc.exe`**
 3. Chạy file: **Không cần cài đặt**, chạy trực tiếp!
 
 > ⚠️ Windows SmartScreen có thể cảnh báo "Unknown Publisher". Click **"More info"** → **"Run anyway"** để chạy.
@@ -28,7 +28,7 @@
 
 ```bash
 # Clone repo
-git clone https://github.com/hoangvant77internet-sudo/pro-video-downloader.git
+git clone https://github.com/ducdg88/pro-video-downloader.git
 cd pro-video-downloader
 
 # Cài dependencies
@@ -82,14 +82,13 @@ YouTube • TikTok • Facebook • Instagram • Twitter/X • Reddit • Vimeo
 - **OS:** Windows 10/11 (64-bit)
 - **RAM:** 4 GB trở lên
 - **Kết nối:** Internet ổn định
-- **FFmpeg** (khuyến nghị): Cài FFmpeg để có chất lượng tốt nhất. [Tải FFmpeg](https://ffmpeg.org/download.html)
-
-> 💡 **Không có FFmpeg?** App vẫn hoạt động bình thường, chỉ giới hạn ở chất lượng pre-merged.
+- **FFmpeg & JS Runtime**: Đã tích hợp sẵn **QuickJS-ng (`qjs.exe`)** và tự động tải **FFmpeg** chạy ngầm nếu máy chưa cài sẵn, giúp tải 1080p, 2K, 4K và MP3 ngay trên máy Windows sạch.
 
 ---
 
 ## 📞 Liên Hệ & Hỗ Trợ
 
+- 🌐 **Website:** [ducpt.com/autopin](https://ducpt.com/autopin)
 - 💻 **Dev:** Hoàng Đức
 - 📘 **Facebook:** [facebook.com/ducserving](https://www.facebook.com/ducserving)
 - ☕ **Mời Cafe:** Quét mã QR trong app để ủng hộ tác giả!
@@ -97,6 +96,13 @@ YouTube • TikTok • Facebook • Instagram • Twitter/X • Reddit • Vimeo
 ---
 
 ## 📋 Changelog
+
+### v1.9.21 (2026-11-29)
+- 🔥 **Khắc phục triệt để lỗi tải YouTube trên mọi máy người dùng** (nâng `yt-dlp` lên `2026.11.23`, tích hợp sẵn **QuickJS-ng `qjs.exe`** ngay trong `.exe`).
+- 🔄 **Tự cập nhật lõi `yt-dlp` & tự tải `FFmpeg` nền** (xác thực SHA256 từ PyPI), chống chết tải khi YouTube/TikTok đổi mã nguồn.
+- 🎯 **Sửa lỗi YouTube bị ép xuống 360p**, giữ đúng chất lượng 4K, 2K, 1080p, MP3 đã chọn.
+- 🔌 **Tích hợp đầy đủ Pin Bridge (cổng 8765, 8766, 8767)** cho tiện ích Pinterest AutoPost, sửa triệt để lỗi tên file tiếng Việt (`RFC 5987`).
+- 🛠️ Sửa thanh tiến trình đứng 0%, sửa lỗi Thumbnail YouTube 404, bỏ treo khi tải Instagram, rút gọn file `.exe` xuống 41.8 MB.
 
 ### v1.9.9 (2026-05-13)
 - 🔥 **ULTIMATE TURBO Edition**

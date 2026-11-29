@@ -18,8 +18,8 @@
 
 ### Option 1: Download the .exe (recommended)
 
-1. Go to **[Releases](../../releases/latest)**
-2. Download **`Pro Video Downloader.exe`**
+1. Go to **[Releases](../../releases/latest)** or click **[Direct Download Latest](https://github.com/ducdg88/pro-video-downloader/releases/latest/download/Pro_VideoDownloader_HoangDuc.exe)**
+2. Download **`Pro_VideoDownloader_HoangDuc.exe`**
 3. Run it. **No install needed**, it runs directly!
 
 > ⚠️ Windows SmartScreen may warn about an "Unknown Publisher". Click **"More info"** then **"Run anyway"**.
@@ -28,7 +28,7 @@
 
 ```bash
 # Clone the repo
-git clone https://github.com/hoangvant77internet-sudo/pro-video-downloader.git
+git clone https://github.com/ducdg88/pro-video-downloader.git
 cd pro-video-downloader
 
 # Install dependencies
@@ -82,14 +82,13 @@ YouTube • TikTok • Facebook • Instagram • Twitter/X • Reddit • Vimeo
 - **OS:** Windows 10/11 (64-bit)
 - **RAM:** 4 GB or more
 - **Connection:** stable Internet
-- **FFmpeg** (recommended): install FFmpeg for the best quality. [Download FFmpeg](https://ffmpeg.org/download.html)
-
-> 💡 **No FFmpeg?** The app still works, limited to pre-merged quality.
+- **FFmpeg & JS Runtime**: Bundles **QuickJS-ng (`qjs.exe`)** and auto-bootstraps static **FFmpeg** in the background if not installed, enabling 1080p, 2K, 4K and MP3 out of the box on clean Windows PCs.
 
 ---
 
 ## 📞 Contact & Support
 
+- 🌐 **Website:** [ducpt.com/autopin](https://ducpt.com/autopin)
 - 💻 **Dev:** Hoàng Đức
 - 📘 **Facebook:** [facebook.com/ducserving](https://www.facebook.com/ducserving)
 - ☕ **Buy me a coffee:** scan the QR code in the app to support the author!
@@ -97,6 +96,13 @@ YouTube • TikTok • Facebook • Instagram • Twitter/X • Reddit • Vimeo
 ---
 
 ## 📋 Changelog
+
+### v1.9.21 (2026-11-29)
+- 🔥 **Permanent YouTube extraction fix for all Windows PCs** (upgraded `yt-dlp` to `2026.11.23`, bundled **QuickJS-ng `qjs.exe`** inside `.exe`).
+- 🔄 **Live `yt-dlp` auto-updater & background `FFmpeg` bootstrap** (SHA256 verified from PyPI) so downloads recover automatically after platform JS changes.
+- 🎯 **Fixed YouTube 360p quality downgrade**, restoring full 4K, 2K, 1080p, and MP3 selection.
+- 🔌 **Bundled Pin Bridge (ports 8765, 8766, 8767)** for Pinterest AutoPost with RFC 5987 UTF-8 filename fix.
+- 🛠️ Fixed frozen progress bar, YouTube thumbnail 404 fallback, Instagram hang, and trimmed `.exe` down to 41.8 MB.
 
 ### v1.9.9 (2026-05-13)
 - 🔥 **ULTIMATE TURBO Edition**
