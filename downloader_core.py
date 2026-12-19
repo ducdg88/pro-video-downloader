@@ -805,7 +805,7 @@ def resolve_downloaded_file(ydl, info, tmp_template, prefer_ext=None):
     if tmp_template and "%(ext)s" in tmp_template:
         prefix = tmp_template.split("%(ext)s", 1)[0]
         matches = [
-            f for f in glob.glob(prefix + "*")
+            f for f in glob.glob(glob.escape(prefix) + "*")
             if os.path.isfile(f)
             and os.path.getsize(f) > 0
             and not f.lower().endswith((".part", ".ytdl", ".temp"))
