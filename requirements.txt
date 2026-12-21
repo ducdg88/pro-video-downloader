@@ -1,4 +1,4 @@
-yt-dlp>=2026.11.23
+yt-dlp>=2026.12.12
 yt-dlp-ejs
 curl-cffi
 customtkinter
